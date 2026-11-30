@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [1.1.1] - 2026-11-30
+
+### Fixed
+
+- Keep tightly cropped transparent logos off the white plate in automatic mode.
+  Logos with an opaque background still receive a plate, and the explicit
+  plate settings remain available.
+
 ## [1.1.0] - 2026-11-25
 
 The first stable release of the 1.1.0 line. It contains every change listed
@@ -372,6 +380,7 @@ First public release.
   the panel from source by itself. The agent image for Kubernetes is built for
   amd64 and arm64.
 
+[1.1.1]: https://github.com/mihsergeev/Sekvyr/releases/tag/v1.1.1
 [1.1.0]: https://github.com/mihsergeev/Sekvyr/releases/tag/v1.1.0
 [1.0.3]: https://github.com/mihsergeev/Sekvyr/releases/tag/v1.0.3
 [1.0.2]: https://github.com/mihsergeev/Sekvyr/releases/tag/v1.0.2

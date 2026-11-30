@@ -313,7 +313,7 @@ export async function analyzeLogo(url: string): Promise<{ transparentEdges: bool
       const i = (y * side + x) * 4
       if (x < 2 || y < 2 || x >= side - 2 || y >= side - 2) {
         edge++
-        if (px[i + 3] > 24) edgeOpaque++
+        if (px[i + 3] >= 240) edgeOpaque++
       }
       if (px[i + 3] > 128) {
         lumaSum += 0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2]
@@ -322,8 +322,9 @@ export async function analyzeLogo(url: string): Promise<{ transparentEdges: bool
     }
   }
   return {
-    // Края в основном непрозрачные - у картинки свой фон.
-    transparentEdges: edge > 0 && edgeOpaque / edge < 0.35,
+    // Фон заполняет почти весь край. Плотно обрезанная надпись может
+    // касаться нескольких сторон, даже если у файла прозрачный фон.
+    transparentEdges: edge > 0 && edgeOpaque / edge < 0.9,
     // Темный логотип: на темной теме утонет без обработки.
     dark: lumaCount > 0 && lumaSum / lumaCount < 110,
   }

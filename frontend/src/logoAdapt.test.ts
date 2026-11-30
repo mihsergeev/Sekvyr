@@ -4,8 +4,8 @@
  * темной шапке надпись пропадала, а белая плашка под ней выглядела наклейкой.
  */
 
-import { describe, expect, it } from 'vitest'
-import { adaptRgb, adaptSvg, formatColor, parseColor, readability, type RGB } from './logoAdapt'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { adaptRgb, adaptSvg, formatColor, logoView, parseColor, readability, type RGB } from './logoAdapt'
 
 const rgb = (value: string): RGB => parseColor(value)!.rgb
 
@@ -115,5 +115,60 @@ describe('SVG', () => {
 
   it('битая разметка — не SVG', () => {
     expect(adaptSvg('<svg><g></svg>', 'dark')).toBe('skip')
+  })
+})
+
+describe('автоматическая подложка', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+
+  function mockImage(alphaAt: (x: number, y: number) => number) {
+    vi.stubGlobal('Image', class {
+      naturalWidth = 180
+      async decode() {}
+    })
+    const side = 48
+    const data = new Uint8ClampedArray(side * side * 4)
+    for (let y = 0; y < side; y++) {
+      for (let x = 0; x < side; x++) {
+        const pixel = (y * side + x) * 4
+        data.set([110, 200, 195, alphaAt(x, y)], pixel)
+      }
+    }
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      drawImage: vi.fn(),
+      getImageData: () => ({ data }),
+    } as unknown as CanvasRenderingContext2D)
+  }
+
+  it('сохраняет прозрачность широкого логотипа, обрезанного вплотную', async () => {
+    mockImage((x, y) => ((x < 14 && y >= 8) || (x >= 16 && y >= 24)) ? 255 : 0)
+    const source = { url: 'data:image/svg+xml,tight', svg: LOGO }
+    await expect(logoView(source, 'dark', 'auto')).resolves.toMatchObject({ plate: false, adapted: true })
+    await expect(logoView(source, 'light', 'auto')).resolves.toEqual({
+      src: source.url, plate: false, adapted: false,
+    })
+  })
+
+  it('оставляет плашку для картинки со сплошным фоном', async () => {
+    mockImage(() => 255)
+    const source = { url: 'data:image/svg+xml,opaque', svg: LOGO }
+    await expect(logoView(source, 'dark', 'auto')).resolves.toEqual({
+      src: source.url, plate: true, adapted: false,
+    })
+    await expect(logoView(source, 'dark', 'never')).resolves.toEqual({
+      src: source.url, plate: false, adapted: false,
+    })
+  })
+
+  it('считает полупрозрачный край прозрачным и уважает явно включённую плашку', async () => {
+    mockImage(() => 128)
+    const source = { url: 'data:image/svg+xml,translucent', svg: LOGO }
+    await expect(logoView(source, 'dark', 'auto')).resolves.toMatchObject({ plate: false, adapted: true })
+    await expect(logoView(source, 'dark', 'always')).resolves.toEqual({
+      src: source.url, plate: true, adapted: false,
+    })
   })
 })
