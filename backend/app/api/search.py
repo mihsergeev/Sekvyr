@@ -14,7 +14,7 @@ from fastapi import APIRouter, Query
 from pydantic import BaseModel
 from sqlalchemy import func, select
 
-from app import access
+from app import access, roles
 from app.deps import CurrentUser, SessionDep
 from app.models import Environment, Project, Secret
 
@@ -58,7 +58,7 @@ async def search_secrets(
 
     # Права считаем по разу загруженным политикам: иначе на каждую строку
     # уходил бы отдельный запрос в базу.
-    policies = [] if user.role == access.OWNER else await access.policies_for(session, user)
+    policies = [] if roles.has_full_access(user.role) else await access.policies_for(session, user)
     now = datetime.now(timezone.utc)
 
     async def pages():
@@ -80,7 +80,7 @@ async def search_secrets(
             environment_id=environment.id,
             path=secret.path,
         )
-        if user.role != access.OWNER and not access.decide(policies, user, "list", scope, now):
+        if not roles.has_full_access(user.role) and not access.decide(policies, user, "list", scope, now):
             continue
         out.append(
             HitOut(

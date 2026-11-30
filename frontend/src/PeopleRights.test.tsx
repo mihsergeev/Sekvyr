@@ -93,6 +93,35 @@ afterEach(() => {
   document.body.innerHTML = ''
 })
 
+
+describe('админ панели', () => {
+  it('владелец видит возможность назначить админа', async () => {
+    vi.spyOn(api, 'listUsers').mockResolvedValue([])
+    mountUsers(owner)
+    await settle()
+    fireEvent.click(screen.getAllByRole('button', { name: 'Новая учётная запись' })[0])
+    expect(screen.getByRole('radio', { name: /^Админ/ })).toBeTruthy()
+    expect(screen.queryByRole('radio', { name: /^Владелец/ })).toBeNull()
+  })
+
+  it('админ управляет младшей ролью, но не владельцем или другим админом', async () => {
+    const admin = toAuth({ ...owner, username: 'admin', role: 'admin' })
+    expect(admin.hasFullAccess).toBe(true)
+    vi.spyOn(api, 'listUsers').mockResolvedValue([
+      person(1, 'owner', 'owner'),
+      person(2, 'peer', 'admin'),
+      person(3, 'member', 'maintainer'),
+    ])
+    mountUsers(admin)
+    await settle()
+    expect(screen.getAllByRole('button', { name: 'Меню' })).toHaveLength(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Новая учётная запись' }))
+    expect(screen.queryByRole('radio', { name: /^Админ/ })).toBeNull()
+    expect(screen.queryByRole('radio', { name: /^Владелец/ })).toBeNull()
+    expect(screen.getByRole('radio', { name: /^Ответственный/ })).toBeTruthy()
+  })
+})
+
 describe('отключение учетки', () => {
   it('предупреждает, сколько серверов и кластеров встанет и сколько правок снимется', async () => {
     vi.spyOn(api, 'listUsers').mockResolvedValue([person(2, 'lead', 'maintainer')])

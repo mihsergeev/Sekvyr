@@ -488,7 +488,7 @@ export default function App() {
               прокручивается вбок, а не переносится. */}
           <nav className="tabs" aria-label={t('Разделы')}>
             {tab('projects', t('Проекты'), true)}
-            {tab('access', t('Доступ'), auth.isOwner)}
+            {tab('access', t('Доступ'), auth.hasFullAccess)}
             {tab('servers', t('Серверы'), auth.isManager)}
           </nav>
 
@@ -546,7 +546,7 @@ export default function App() {
                   {menuItem('vault', t('Сейф'), auth.isManager)}
                   {menuItem('users', t('Учётные записи'), auth.isManager)}
                   {menuItem('audit', t('Журнал'), auth.isManager)}
-                  {menuItem('ops', t('Обслуживание'), auth.isOwner)}
+                  {menuItem('ops', t('Обслуживание'), auth.hasFullAccess)}
                   {menuItem('migrate', t('Перенос'), auth.isManager)}
                   <div className="menu-divider" />
                   <button
@@ -672,7 +672,7 @@ export default function App() {
           {view.kind === 'vault' && auth.isManager && (
             <VaultPage onStatus={onVaultStatus} />
           )}
-          {view.kind === 'access' && auth.isOwner && (
+          {view.kind === 'access' && auth.hasFullAccess && (
             <AccessPage
               onOpenServer={(m) => setView({ kind: 'server', name: m.name, id: m.id })}
             />
@@ -691,7 +691,7 @@ export default function App() {
             />
           )}
           {view.kind === 'audit' && auth.isManager && <AuditPage />}
-          {view.kind === 'ops' && auth.isOwner && <OpsPage />}
+          {view.kind === 'ops' && auth.hasFullAccess && <OpsPage />}
           {view.kind === 'migrate' && auth.isManager && <MigratePage />}
         </main>
       </div>

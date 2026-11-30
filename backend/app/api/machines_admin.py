@@ -13,7 +13,7 @@ from fastapi import APIRouter, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, select, update
 
-from app import access, audit, geoip, kube, machines, secrets_store
+from app import access, audit, geoip, kube, machines, roles, secrets_store
 from app.audit import to_utc
 from app.db import bump_token_version
 from app.deps import MaintainerUser, SessionDep, peer_ip
@@ -91,7 +91,7 @@ async def _require_reach(
     На текущий момент проверяем сами действующие политики независимо от
     срока машины: дата в прошлом не дает остановить чужую машину или забрать
     ее учетные данные до того, как владелец продлит срок."""
-    if user.role == access.OWNER or not machine_ids:
+    if roles.has_full_access(user.role) or not machine_ids:
         return
     mine = await access.policies_for(session, user)
     now = datetime.now(timezone.utc)

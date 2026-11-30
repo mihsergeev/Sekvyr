@@ -18,7 +18,7 @@ from sqlalchemy import select
 from app import access, audit, machines
 from app.roles import VIEWER
 from app.audit import to_utc
-from app.deps import CurrentUser, OwnerUser, SessionDep, peer_ip
+from app.deps import CurrentUser, PanelAdminUser, SessionDep, peer_ip
 from app.models import (
     Environment,
     Group,
@@ -145,7 +145,7 @@ async def _describe(session: SessionDep, policy: Policy) -> PolicyOut:
 
 @router.get("/policies", response_model=list[PolicyOut])
 async def list_policies(
-    _: OwnerUser,
+    _: PanelAdminUser,
     session: SessionDep,
     subject_type: str = Query(default=""),
     subject_id: int = Query(default=0),
@@ -160,7 +160,7 @@ async def list_policies(
 
 @router.post("/policies", response_model=PolicyOut, status_code=status.HTTP_201_CREATED)
 async def create_policy(
-    body: PolicyIn, request: Request, user: OwnerUser, session: SessionDep
+    body: PolicyIn, request: Request, user: PanelAdminUser, session: SessionDep
 ) -> PolicyOut:
     unknown = set(body.actions) - set(access.ACTIONS)
     if unknown:
@@ -242,7 +242,7 @@ async def create_policy(
 
 @router.delete("/policies/{policy_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_policy(
-    policy_id: int, request: Request, user: OwnerUser, session: SessionDep
+    policy_id: int, request: Request, user: PanelAdminUser, session: SessionDep
 ) -> None:
     policy = await session.get(Policy, policy_id)
     if policy is None:
@@ -264,7 +264,7 @@ async def delete_policy(
 
 
 @router.get("/groups", response_model=list[GroupOut])
-async def list_groups(_: OwnerUser, session: SessionDep) -> list[GroupOut]:
+async def list_groups(_: PanelAdminUser, session: SessionDep) -> list[GroupOut]:
     out: list[GroupOut] = []
     for group in await session.scalars(select(Group).order_by(Group.name)):
         member_ids = list(
@@ -281,7 +281,7 @@ async def list_groups(_: OwnerUser, session: SessionDep) -> list[GroupOut]:
 
 @router.post("/groups", response_model=GroupOut, status_code=status.HTTP_201_CREATED)
 async def create_group(
-    body: GroupIn, request: Request, user: OwnerUser, session: SessionDep
+    body: GroupIn, request: Request, user: PanelAdminUser, session: SessionDep
 ) -> GroupOut:
     exists = await session.scalar(select(Group).where(Group.name == body.name))
     if exists is not None:
@@ -298,7 +298,7 @@ async def create_group(
 
 @router.post("/groups/{group_id}/members", status_code=status.HTTP_204_NO_CONTENT)
 async def add_member(
-    group_id: int, body: MemberIn, request: Request, user: OwnerUser, session: SessionDep
+    group_id: int, body: MemberIn, request: Request, user: PanelAdminUser, session: SessionDep
 ) -> None:
     group = await session.get(Group, group_id)
     member = await session.get(User, body.user_id)
@@ -326,7 +326,7 @@ async def add_member(
     "/groups/{group_id}/members/{user_id}", status_code=status.HTTP_204_NO_CONTENT
 )
 async def remove_member(
-    group_id: int, user_id: int, request: Request, user: OwnerUser, session: SessionDep
+    group_id: int, user_id: int, request: Request, user: PanelAdminUser, session: SessionDep
 ) -> None:
     group = await session.get(Group, group_id)
     member = await session.get(User, user_id)
@@ -351,7 +351,7 @@ async def remove_member(
 
 @router.delete("/groups/{group_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_group(
-    group_id: int, request: Request, user: OwnerUser, session: SessionDep
+    group_id: int, request: Request, user: PanelAdminUser, session: SessionDep
 ) -> None:
     """Вместе с группой уходят и выданные ей права: иначе остались бы политики,
     указывающие в пустоту, и "почему у него доступ" стало бы неотвечаемым."""

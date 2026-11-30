@@ -2,8 +2,8 @@
 
 Модель простая и намеренно скучная:
 
-  * **владелец панели может все.** Иначе первым же делом можно запереть самого
-    себя, а восстанавливаться из этого пришлось бы правкой базы;
+  * **владелец и админ панели имеют полный доступ к данным.** Это позволяет
+    добавлять проекты и настраивать права без предварительной политики;
   * **всем остальным доступ дается только политиками.** Нет политики - нет
     доступа: по умолчанию закрыто, а не "роль что-нибудь да разрешит";
   * **запрет сильнее разрешения.** Отобрать доступ должно быть одним действием,
@@ -30,7 +30,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import GroupMember, Policy, Project, User
-from app.roles import OWNER, VIEWER
+from app.roles import VIEWER, has_full_access
 
 LIST = "list"
 READ = "read"
@@ -154,7 +154,7 @@ def decide(
 async def allowed(
     session: AsyncSession, user: User, action: str, scope: Scope
 ) -> bool:
-    if user.role == OWNER:
+    if has_full_access(user.role):
         return True
     return decide(
         await policies_for(session, user), user, action, scope, datetime.now(timezone.utc)
@@ -206,7 +206,7 @@ async def visible_in(
     Поэтому решение принимается в том месте, куда смотрит каждое разрешение, и
     запреты действуют как везде.
     """
-    if user.role == OWNER:
+    if has_full_access(user.role):
         return set(env_ids)
     policies = await policies_for(session, user)
     now = datetime.now(timezone.utc)
@@ -240,7 +240,7 @@ async def place_check(
     session: AsyncSession, user: User, action: str, project_id: int, env_id: int
 ) -> PlaceCheck:
     """Решатель для путей одного окружения: разрешено ли действие по пути."""
-    if user.role == OWNER:
+    if has_full_access(user.role):
         return lambda _path: True
     policies = await policies_for(session, user)
     now = datetime.now(timezone.utc)
@@ -262,7 +262,7 @@ async def place_checks(
     """place_check для многих окружений (пары проект, окружение) разом:
     политики загружаются один раз, а не на каждое окружение главной страницы."""
     pairs = list(envs)
-    if user.role == OWNER:
+    if has_full_access(user.role):
         return {env_id: (lambda _path: True) for _project_id, env_id in pairs}
     policies = await policies_for(session, user)
     now = datetime.now(timezone.utc)
@@ -322,7 +322,7 @@ async def whole_until(
     """Есть ли право действия на все окружение сейчас и до какого момента оно
     держится без перерыва (None - без срока). По нему ставится срок тому, что
     человек выдает от себя: подключенной им машине."""
-    if user.role == OWNER:
+    if has_full_access(user.role):
         return True, None
     policies = await policies_for(session, user)
     places = interesting_paths(policies, list(paths))
@@ -352,7 +352,7 @@ async def covers_whole(
 ) -> bool:
     """Есть ли право действия на каждую папку окружения (paths - папки его
     ключей, свои и унаследованные)."""
-    if user.role == OWNER:
+    if has_full_access(user.role):
         return True
     policies = await policies_for(session, user)
     now = datetime.now(timezone.utc)
@@ -404,7 +404,7 @@ def covers(
     ответственный получал через сброс пароля или новый секрет машины доступ
     без срока.
     """
-    if actor.role == OWNER:
+    if has_full_access(actor.role):
         return True
     pairs = {(p.project_id, p.environment_id) for p in [*actor_policies, *target_policies]}
     paths = interesting_paths([*actor_policies, *target_policies], [])
@@ -431,7 +431,7 @@ async def visible_projects(session: AsyncSession, user: User) -> set[int] | None
     панель должна честно показать пустой список, а не список чужих проектов с
     отказом на каждом клике.
     """
-    if user.role == OWNER:
+    if has_full_access(user.role):
         return None
     now = datetime.now(timezone.utc)
     policies = await policies_for(session, user)

@@ -4,6 +4,13 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [1.1.2] - 2026-11-30
+
+### Added
+
+- Add the Admin role with access to all projects, secrets and panel settings without per-project grants.
+  Owners can assign and revoke the role. Admins can manage accounts with lower roles.
+
 ## [1.1.1] - 2026-11-30
 
 ### Fixed
@@ -380,6 +387,7 @@ First public release.
   the panel from source by itself. The agent image for Kubernetes is built for
   amd64 and arm64.
 
+[1.1.2]: https://github.com/mihsergeev/Sekvyr/releases/tag/v1.1.2
 [1.1.1]: https://github.com/mihsergeev/Sekvyr/releases/tag/v1.1.1
 [1.1.0]: https://github.com/mihsergeev/Sekvyr/releases/tag/v1.1.0
 [1.0.3]: https://github.com/mihsergeev/Sekvyr/releases/tag/v1.0.3

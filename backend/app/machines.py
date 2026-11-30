@@ -135,7 +135,7 @@ def _reads_all(
     может меняться, как в access.covers, но только в момент "сейчас": право
     машины проверяется на каждом обращении и кончается вместе с правом того,
     кто его выдал."""
-    if user.role == access.OWNER:
+    if roles.has_full_access(user.role):
         return True
     target = [policy, *denies]
     pairs = {(p.project_id, p.environment_id) for p in [*user_policies, *target]}

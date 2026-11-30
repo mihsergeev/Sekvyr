@@ -13,7 +13,7 @@ from pydantic import BaseModel
 from app import alerts
 from app import audit as audit_log
 from app.audit import to_utc
-from app.deps import MaintainerUser, OwnerUser, SessionDep
+from app.deps import MaintainerUser, PanelAdminUser, SessionDep
 from app.models import AuditLog
 from sqlalchemy import ColumnElement, desc, func, or_, select
 
@@ -126,7 +126,7 @@ async def list_entries(
 
 
 @router.get("/verify", response_model=VerifyOut)
-async def verify_chain(_: OwnerUser, session: SessionDep) -> VerifyOut:
+async def verify_chain(_: PanelAdminUser, session: SessionDep) -> VerifyOut:
     """Пересчитывает всю цепочку и говорит, с какой записи она разошлась.
 
     Проверка идет по всем записям сразу: на нынешних объемах это дешево, а

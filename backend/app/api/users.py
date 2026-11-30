@@ -21,7 +21,7 @@ from sqlalchemy import func, select, update
 from app import access, alerts, audit, machines, roles, secrets_store
 from app.audit import to_utc
 from app.db import bump_token_version
-from app.deps import MaintainerUser, OwnerUser, SessionDep, peer_ip
+from app.deps import MaintainerUser, PanelAdminUser, SessionDep, peer_ip
 from app.models import SecretVersion, User
 from app.security import MIN_PASSWORD_LEN, hash_password_async
 
@@ -101,7 +101,7 @@ def _require_outranks(actor: User, target: User) -> None:
 def _require_grantable(actor: User, role: str) -> None:
     if role not in roles.ALL:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Неизвестная роль")
-    if roles.level(role) >= roles.level(actor.role):
+    if not roles.outranks(actor.role, role):
         raise HTTPException(
             status.HTTP_403_FORBIDDEN, "Нельзя выдать роль вровень со своей или выше"
         )
@@ -109,7 +109,7 @@ def _require_grantable(actor: User, role: str) -> None:
 
 COVER_DENIED = (
     "У этой учетной записи есть права, которых нет у вас: задать ей пароль может "
-    "тот, у кого они тоже есть, или владелец"
+    "тот, у кого они тоже есть, или администратор панели"
 )
 
 
@@ -118,7 +118,7 @@ async def _require_cover(session: SessionDep, actor: User, target: User) -> None
     Поэтому можно только тому, кто и сам может все, что может эта учетка:
     иначе ответственный без доступа к проду входил бы туда через разработчика.
     То же правило, что у машин (machines_admin._require_reach)."""
-    if actor.role == roles.OWNER:
+    if roles.has_full_access(actor.role):
         return
     now = datetime.now(timezone.utc)
     mine = await access.policies_for(session, actor)
@@ -157,6 +157,16 @@ async def _fetch(session: SessionDep, user_id: int, *, lock: bool = False) -> Us
     return target
 
 
+async def _lock_actor(session: SessionDep, user: User, request: Request) -> User:
+    token_version = user.token_version
+    current = await _fetch(session, user.id, lock=True)
+    if current.disabled or current.token_version != token_version:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Учётная запись изменилась — войдите снова")
+    if not machines.ip_allowed(current.allow_ips, peer_ip(request)):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Этой учётной записи не разрешён вход с вашего адреса")
+    return current
+
+
 async def _last_active_owner(session: SessionDep, target: User) -> bool:
     """Остался бы кто-то, кто может распоряжаться панелью, если тронуть этого?
 
@@ -189,8 +199,8 @@ def _require_may_enable(actor: User, target: User) -> None:
     здесь хуже."""
     level = target.disabled_by_level
     if level is None:
-        level = roles.level(roles.OWNER)
-    if roles.level(actor.role) < level:
+        level = roles.account_level(roles.OWNER)
+    if roles.account_level(actor.role) < level:
         raise HTTPException(status.HTTP_403_FORBIDDEN, ENABLE_DENIED)
 
 
@@ -249,9 +259,12 @@ async def create_user(
     exists = await session.scalar(select(User).where(User.username == body.username))
     if exists is not None:
         raise HTTPException(status.HTTP_409_CONFLICT, "Такой логин уже занят")
+    password_hash = await hash_password_async(body.password)
+    user = await _lock_actor(session, user, request)
+    _require_grantable(user, body.role)
     created = User(
         username=body.username,
-        password_hash=await hash_password_async(body.password),
+        password_hash=password_hash,
         role=body.role,
     )
     session.add(created)
@@ -271,6 +284,7 @@ async def create_user(
 async def update_user(
     user_id: int, body: UserPatch, request: Request, user: MaintainerUser, session: SessionDep
 ) -> UserChangedOut:
+    user = await _lock_actor(session, user, request)
     target = await _fetch(session, user_id, lock=True)
     _require_outranks(user, target)
     # Что встанет без этой учетки, считается до правки: после нее учетка уже
@@ -303,7 +317,7 @@ async def update_user(
             _require_may_enable(user, target)
         changes.append("отключена" if body.disabled else "включена")
         target.disabled = body.disabled
-        target.disabled_by_level = roles.level(user.role) if body.disabled else None
+        target.disabled_by_level = roles.account_level(user.role) if body.disabled else None
         if body.disabled:
             await bump_token_version(session, target)  # разлогинить сразу, а не по сроку токена
             withdraw = "автора отключили"
@@ -379,14 +393,9 @@ async def reset_password(
     к чужому имени, и она не должна быть тихой."""
     target = await _fetch(session, user_id)
     _require_outranks(user, target)
-    token_version = user.token_version
     password_hash = await hash_password_async(body.new_password)
     # Пока считался хеш, могли отозвать сессию автора или изменить роль цели.
-    user = await _fetch(session, user.id, lock=True)
-    if user.disabled or user.token_version != token_version:
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Учётная запись изменилась — войдите снова")
-    if not machines.ip_allowed(user.allow_ips, peer_ip(request)):
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "Этой учётной записи не разрешён вход с вашего адреса")
+    user = await _lock_actor(session, user, request)
     target = await _fetch(session, user_id, lock=True)
     _require_outranks(user, target)
     await _require_cover(session, user, target)
@@ -409,16 +418,17 @@ async def reset_password(
 
 @router.post("/{user_id}/2fa/reset", response_model=UserOut)
 async def reset_totp(
-    user_id: int, request: Request, user: OwnerUser, session: SessionDep
+    user_id: int, request: Request, user: PanelAdminUser, session: SessionDep
 ) -> UserOut:
     """Снять второй фактор с чужой учетки: человек потерял телефон.
 
-    Только владелец и только учетке ниже себя. Своим паролем человек входит
+    Только администратор панели и только учетке ниже себя. Своим паролем человек входит
     дальше без кода и включает второй фактор заново. Прежние сессии
     закрываются, а сброс остается в журнале и уходит оповещением: без второго
     фактора учетка держится на одном пароле, и тихим это быть не должно.
     Второй фактор владельца снимает только аварийный сброс из .env.
     """
+    user = await _lock_actor(session, user, request)
     target = await _fetch(session, user_id, lock=True)
     _require_outranks(user, target)
     if not target.totp_enabled:
@@ -432,7 +442,7 @@ async def reset_totp(
         actor=user.username,
         action="totp_disabled",
         target=target.username,
-        detail="сброшен владельцем",
+        detail="сброшен владельцем" if user.role == roles.OWNER else "сброшен админом",
         ip=peer_ip(request),
     )
     await session.commit()

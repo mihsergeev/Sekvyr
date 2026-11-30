@@ -24,7 +24,7 @@ from app.deps import (
     BoxDep,
     CurrentUser,
     MaintainerUser,
-    OwnerUser,
+    PanelAdminUser,
     SessionDep,
     UnsealedBox,
     get_unsealed_box,
@@ -247,7 +247,7 @@ async def list_projects(user: CurrentUser, session: SessionDep) -> list[ProjectO
 async def create_project(
     body: ProjectIn,
     request: Request,
-    user: OwnerUser,
+    user: PanelAdminUser,
     session: SessionDep,
     box: BoxDep,
 ) -> ProjectOut:
@@ -341,7 +341,7 @@ async def update_project(
     project_id: int,
     body: ProjectPatch,
     request: Request,
-    user: OwnerUser,
+    user: PanelAdminUser,
     session: SessionDep,
 ) -> ProjectOut:
     """Порог согласования и название проекта.
@@ -504,7 +504,7 @@ async def _managed_projects(session, user, project_ids: set[int]) -> set[int]:
     проект без привязки к окружению. Право на одно окружение не дает заводить
     соседние - иначе ответственный с доступом к prod заводил qa, которого сам
     потом не видел, и мог заводить окружения в проекте, которого не видит."""
-    if user.role == roles.OWNER:
+    if roles.has_full_access(user.role):
         return set(project_ids)
     # Скрытый запретом проект (общее разрешение и запрет на этот проект) -
     # тоже не его: иначе в невидимом проекте заводились окружения, а 409 на
@@ -544,7 +544,7 @@ async def _own_counts(session, user, envs: list[Environment]) -> dict[int, int]:
 async def _visible_env_ids(session, user, envs: list[Environment], project_ids: set[int]) -> set[int]:
     """Видимые окружения всех показанных проектов разом: политики загружаются
     один раз, а не на каждый проект главной страницы."""
-    if user.role == roles.OWNER:
+    if roles.has_full_access(user.role):
         return {env.id for env in envs}
     policies = await access.policies_for(session, user)
     now = datetime.now(timezone.utc)
@@ -586,7 +586,7 @@ async def list_environments(
     # номеру: имена, наследование и число ключей там, где список проектов этот
     # проект прятал.
     visible = await _visible_envs(session, user, project_id, [e.id for e in rows])
-    if not visible and user.role != roles.OWNER:
+    if not visible and not roles.has_full_access(user.role):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Проект не найден")
     rows = [e for e in rows if e.id in visible]
     names = {e.id: e.name for e in rows}
@@ -798,7 +798,7 @@ async def export_project(
     # Окружения, которых человеку не видно, не попадают и в список пропущенных:
     # иначе выгрузка чужого проекта перечисляла бы его окружения по именам.
     visible = await _visible_envs(session, user, project_id, [e.id for e in envs])
-    if not visible and user.role != roles.OWNER:
+    if not visible and not roles.has_full_access(user.role):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Проект не найден")
 
     parts: list[str] = []
@@ -841,7 +841,7 @@ async def export_project(
 async def delete_project(
     project_id: int,
     request: Request,
-    user: OwnerUser,
+    user: PanelAdminUser,
     session: SessionDep,
     confirm: str = "",
 ) -> None:

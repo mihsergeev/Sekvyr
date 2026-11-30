@@ -41,8 +41,8 @@ export function AboutModal({
   }, [])
 
   useEffect(() => {
-    if (auth.isOwner) void onRefreshBranding()
-  }, [auth.isOwner, onRefreshBranding])
+    if (auth.hasFullAccess) void onRefreshBranding()
+  }, [auth.hasFullAccess, onRefreshBranding])
 
   return (
     <div className="modal-backdrop">
@@ -81,8 +81,8 @@ export function AboutModal({
         </div>
 
         {/* Свой логотип меняет только владелец панели: это вид панели для всех. */}
-        {auth.isOwner && branding && <BrandingSection branding={branding} onChanged={onBranding} />}
-        {auth.isOwner && (brandingStatus === 'error' ? (
+        {auth.hasFullAccess && branding && <BrandingSection branding={branding} onChanged={onBranding} />}
+        {auth.hasFullAccess && (brandingStatus === 'error' ? (
           <div>
             <p className="form-error" role="alert">{t('Не удалось загрузить оформление')}</p>
             <button className="ghost small-btn" onClick={() => void onRefreshBranding()}>

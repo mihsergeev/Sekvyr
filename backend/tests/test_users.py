@@ -252,3 +252,84 @@ async def test_password_reset_needs_the_same_rights(
         json={"new_password": "forgot-it-2026"},
     )
     assert res.status_code == 204, res.text
+
+
+async def test_admin_has_full_panel_access_without_policy(client, owner_headers, env_id):
+    created = await _create(client, owner_headers, "panel-admin", "admin")
+    assert created.status_code == 201
+    assert created.json()["role_title"] == "Админ"
+    admin = await login(client, "panel-admin", "member-pass-2026")
+
+    me = (await client.get("/api/auth/me", headers=admin)).json()
+    assert (me["role"], me["level"]) == ("admin", 40)
+    projects = await client.get("/api/projects", headers=admin)
+    project_id = projects.json()[0]["id"]
+    threshold = await client.patch(
+        f"/api/projects/{project_id}", headers=admin, json={"approval_min_level": 40}
+    )
+    assert threshold.status_code == 200
+    assert (await client.get("/api/policies", headers=admin)).status_code == 200
+    assert (await client.get("/api/ops/alerts", headers=admin)).status_code == 200
+
+    change = await client.put(
+        f"/api/environments/{env_id}/secrets",
+        headers=admin,
+        json={"name": "FIXTURE_VALUE", "path": "/example", "value": "synthetic-value"},
+    )
+    assert change.status_code == 200
+    assert change.json()["pending"] is False
+    read = await client.get(
+        f"/api/environments/{env_id}/secret", headers=admin,
+        params={"name": "FIXTURE_VALUE", "path": "/example"},
+    )
+    assert read.status_code == 200
+    assert read.json()["value"] == "synthetic-value"
+    found = await client.get("/api/search", headers=admin, params={"q": "FIXTURE_VALUE"})
+    assert found.status_code == 200
+    assert "FIXTURE_VALUE" in found.text
+
+    archive = await client.post(
+        "/api/ops/emergency", headers=admin,
+        json={"password": "archive-fixture-password", "login_password": "member-pass-2026"},
+    )
+    assert archive.status_code == 200
+    assert "Content-Disposition" in archive.headers
+
+
+async def test_admin_account_hierarchy_and_revocation(client, owner_headers, env_id):
+    placed = await _create(client, owner_headers, "candidate", "maintainer")
+    assert placed.status_code == 201
+    user_id = placed.json()["id"]
+    before = await login(client, "candidate", "member-pass-2026")
+    assert (await _create(client, before, "higher", "admin")).status_code == 403
+
+    promoted = await client.patch(f"/api/users/{user_id}", headers=owner_headers, json={"role": "admin"})
+    assert promoted.status_code == 200
+    assert (await client.get("/api/auth/me", headers=before)).status_code == 401
+    admin = await login(client, "candidate", "member-pass-2026")
+    other = await _create(client, owner_headers, "other-admin", "admin")
+    assert other.status_code == 201
+    for blocked in ("admin", "owner"):
+        assert (await _create(client, admin, "high-account", blocked)).status_code == 403
+
+    listed = await client.get("/api/users", headers=admin)
+    protected_ids = [u["id"] for u in listed.json() if u["role"] in {"owner", "admin"}]
+    for target in protected_ids:
+        denied = await client.patch(f"/api/users/{target}", headers=admin, json={"disabled": True})
+        assert denied.status_code == 403
+
+    member = await _create(client, admin, "junior", "viewer")
+    assert member.status_code == 201
+    member_id = member.json()["id"]
+    for headers, disabled, expected in [
+        (admin, True, 200), (admin, False, 200), (owner_headers, True, 200), (admin, False, 403),
+    ]:
+        change = await client.patch(f"/api/users/{member_id}", headers=headers, json={"disabled": disabled})
+        assert change.status_code == expected
+
+    demoted = await client.patch(f"/api/users/{user_id}", headers=owner_headers, json={"role": "maintainer"})
+    assert demoted.status_code == 200
+    assert (await client.get("/api/projects", headers=admin)).status_code == 401
+    after = await login(client, "candidate", "member-pass-2026")
+    assert (await client.get("/api/projects", headers=after)).json() == []
+    assert (await client.get("/api/policies", headers=after)).status_code == 403

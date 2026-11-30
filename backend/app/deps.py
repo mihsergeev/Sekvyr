@@ -78,14 +78,14 @@ async def get_current_user(
 CurrentUser = Annotated[User, Depends(get_current_user)]
 
 
-async def get_owner(user: CurrentUser) -> User:
+async def get_panel_admin(user: CurrentUser) -> User:
     """Действия над панелью целиком: учетки, ключи, настройки."""
-    if user.role != roles.OWNER:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "Требуются права владельца панели")
+    if not roles.has_full_access(user.role):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Требуются права администратора панели")
     return user
 
 
-OwnerUser = Annotated[User, Depends(get_owner)]
+PanelAdminUser = Annotated[User, Depends(get_panel_admin)]
 
 
 def min_level(level: int):

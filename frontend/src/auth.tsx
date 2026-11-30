@@ -10,13 +10,20 @@ import type { Me, Role } from './api'
 // ops/selfcheck.py: иначе интерфейс однажды покажет раздел, который API закроет.
 export const LEVELS: Record<Role, number> = {
   owner: 40,
+  admin: 40,
   maintainer: 30,
   developer: 20,
   viewer: 10,
 }
 
+export function canManageRole(actor: Role, target: Role) {
+  // Admin shares the owner's project access and approval level. Owners can
+  // still grant and manage the admin role within the account hierarchy.
+  return LEVELS[actor] > LEVELS[target] || (actor === 'owner' && target === 'admin')
+}
+
 export type Auth = Me & {
-  isOwner: boolean
+  hasFullAccess: boolean
   /** ответственный и выше: список учеток и журнал */
   isManager: boolean
   /** только чтение */
@@ -29,7 +36,7 @@ const empty: Auth = {
   level: 0,
   role_title: '',
   totp_enabled: false,
-  isOwner: false,
+  hasFullAccess: false,
   isManager: false,
   isViewer: true,
 }
@@ -39,7 +46,7 @@ const AuthContext = createContext<Auth>(empty)
 export function toAuth(me: Me): Auth {
   return {
     ...me,
-    isOwner: me.role === 'owner',
+    hasFullAccess: me.role === 'owner' || me.role === 'admin',
     isManager: me.level >= LEVELS.maintainer,
     isViewer: me.role === 'viewer',
   }

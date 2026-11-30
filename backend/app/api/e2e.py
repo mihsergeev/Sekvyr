@@ -15,7 +15,7 @@ from fastapi import APIRouter, HTTPException, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, select, update
 
-from app import access, audit, e2e, secrets_store
+from app import access, audit, e2e, roles, secrets_store
 from app.deps import CurrentUser, MaintainerUser, SessionDep, peer_ip
 from app.models import (
     Environment,
@@ -95,7 +95,7 @@ async def _require(session: SessionDep, user, project: Project, action: str) -> 
     )
     if await access.visible_in(session, user, action, project.id, env_ids):
         return
-    if user.role == access.OWNER:
+    if roles.has_full_access(user.role):
         return
     raise HTTPException(
         status.HTTP_403_FORBIDDEN,

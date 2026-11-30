@@ -85,8 +85,8 @@ how that rule is kept. Who can attack the panel and what stops them is in the
 
 - Access to secrets is granted by policies, not by roles: to whom, where
   (project, environment, path), what is allowed and until when.
-- Closed by default: no policy, no access. The panel owner is the exception, or
-  the first action could lock the owner out.
+- Owners and admins can access every project and the panel settings without a
+  policy, and both meet approval level 40. All other roles need a policy.
 - A deny beats an allow, an expired grant does nothing, and a grant can require
   two-factor authentication to be on. That is a condition of access, not a
   reminder. A refusal under such a grant says so: two-factor is needed, not
@@ -97,17 +97,18 @@ how that rule is kept. Who can attack the panel and what stops them is in the
 - Accounts are managed by maintainers and above, and only accounts whose role is
   strictly below their own. Likewise only a role strictly below one's own can be
   granted, so nobody can promote themselves or touch an equal. The last active
-  owner can be neither disabled nor demoted.
+  owner can be neither disabled nor demoted. Only an owner can grant or revoke
+  the admin role. Admins can manage accounts below them.
 - A disabled account is turned back on only by a role at or above the one that
   disabled it: otherwise a maintainer would bring back someone the owner had
   removed. Accounts disabled before 1.0.1 count as disabled by the owner.
 - Setting someone else's password means signing in under that name with all its
   permissions, so it takes being able to do everything that account can, or
-  being the owner. Otherwise a maintainer without access to production would
+  having full panel access. Otherwise a maintainer without access to production would
   get there through a developer. Setting someone else's password sends an
   alert, not just a log line.
 - Two-factor authentication of another account (someone lost their phone) is
-  reset only by the owner and only for a role below the owner. Existing sessions
+  reset by an owner or admin for an account below them. Existing sessions
   end, and the event goes into the log and the alerts. The owner's own second
   factor is reset only by the emergency reset from `.env`.
 - Servers are managed by maintainers too, but a maintainer can give a machine
@@ -174,7 +175,7 @@ how that rule is kept. Who can attack the panel and what stops them is in the
   role, and approving it against the new one would be a different rule.
 - An approved change in a watched environment is alerted the same way as a
   direct one: that is the moment the value in production changes.
-- Only the panel owner changes the threshold. Otherwise the person whose edits
+- Only owners and admins change the threshold. Otherwise the person whose edits
   need approval would turn approval off first thing.
 
 ## Audit log
@@ -303,8 +304,8 @@ how that rule is kept. Who can attack the panel and what stops them is in the
   backup that silently stopped is the most common way to end up without one.
 - The emergency archive: all values in one sealed file under an archive
   password of its own, 12 characters or more, which the panel does not store.
-  Only the owner can build it, with the owner's own password and the second
-  factor if the owner has it on. Every build goes to the log and to the alerts.
+  Owners and admins can build it with their own password and a second-factor
+  code when enabled. Every build goes to the log and to the alerts.
 - `ops/breakglass.py` opens it. It is a standalone file with no imports from the
   panel: in an emergency only Python and `cryptography` are needed. It also gets
   values out of a database dump when the root key or the shares are at hand.

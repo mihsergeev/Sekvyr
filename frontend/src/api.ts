@@ -241,7 +241,7 @@ export const agentLatest = () =>
 
 // --- вход и своя учетка ---
 
-export type Role = 'owner' | 'maintainer' | 'developer' | 'viewer'
+export type Role = 'owner' | 'admin' | 'maintainer' | 'developer' | 'viewer'
 
 export type Me = {
   username: string
@@ -309,7 +309,7 @@ export type UserDependents = { machines: number; clusters: number; proposals: nu
 export const userDependents = (id: number) =>
   api<UserDependents>(`/api/users/${id}/dependents`)
 
-/** Снять второй фактор с чужой учетки (только владелец). */
+/** Снять второй фактор с чужой учетки (администратор панели для младших ролей). */
 export const resetUserTotp = (id: number) =>
   api<PanelUser>(`/api/users/${id}/2fa/reset`, { method: 'POST' })
 

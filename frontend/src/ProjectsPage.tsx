@@ -395,7 +395,7 @@ export function ProjectsPage({
               : t('Свернуть все')}
           </button>
         )}
-        {auth.isOwner && <button onClick={add}>{t('Новый проект')}</button>}
+        {auth.hasFullAccess && <button onClick={add}>{t('Новый проект')}</button>}
       </div>
 
       {kept.length > 0 && !filter.trim() && (
@@ -444,14 +444,14 @@ export function ProjectsPage({
       ) : projects.length === 0 ? (
         <div className="card empty">
           <p className="empty-title">
-            {auth.isOwner ? t('Проектов пока нет') : t('Доступа пока нет')}
+            {auth.hasFullAccess ? t('Проектов пока нет') : t('Доступа пока нет')}
           </p>
           <p className="muted small">
-            {auth.isOwner
+            {auth.hasFullAccess
               ? t('Проект — это приложение или сервис. Внутри у него окружения, а в окружении лежат ключи.')
               : t('Вам пока не выдали доступ ни к одному проекту.')}
           </p>
-          {auth.isOwner && <button onClick={add}>{t('Новый проект')}</button>}
+          {auth.hasFullAccess && <button onClick={add}>{t('Новый проект')}</button>}
         </div>
       ) : groups.length === 0 ? (
         <div className="card empty">
@@ -640,7 +640,7 @@ export function ProjectsPage({
                           >
                             {away ? t('Вернуть в список') : t('Скрыть у себя')}
                           </button>
-                          {auth.isOwner && (
+                          {auth.hasFullAccess && (
                             <button
                               className="menu-item"
                               onClick={() => {

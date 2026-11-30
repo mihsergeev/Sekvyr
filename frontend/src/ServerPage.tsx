@@ -523,7 +523,7 @@ export function ServerPage({
                     >
                       {machine.disabled ? t('Включить') : t('Выключить')}
                     </button>
-                    {auth.isOwner && policies.some((policy) => policy.effect === 'allow') && (
+                    {auth.hasFullAccess && policies.some((policy) => policy.effect === 'allow') && (
                       <button
                         className="menu-item menu-item-danger"
                         onClick={() => {
@@ -651,7 +651,7 @@ export function ServerPage({
                       {t('до')} {formatDate(row.policy.expires_at)}
                     </span>
                   )}
-                  {auth.isOwner && row.policy && (
+                  {auth.hasFullAccess && row.policy && (
                     <div className="menu-wrap">
                       <button
                         className="ghost small-btn"

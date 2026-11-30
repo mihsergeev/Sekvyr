@@ -44,8 +44,8 @@ const EXACT: Record<string, string> = {
   'Второй фактор не включен': 'Two-factor authentication is not on',
   'Пароль длиннее 72 байт: bcrypt учитывает только первые 72, а это 36 русских букв. Сократите его':
     'The password is longer than 72 bytes: bcrypt only takes the first 72 into account. Make it shorter',
-  'У этой учетной записи есть права, которых нет у вас: задать ей пароль может тот, у кого они тоже есть, или владелец':
-    'This account has permissions you do not have: its password can be set by someone who has them too, or by the owner',
+  'У этой учетной записи есть права, которых нет у вас: задать ей пароль может тот, у кого они тоже есть, или администратор панели':
+    'This account has permissions you do not have: its password can be set by someone who has them too, or by a panel administrator',
   'Для этого ServiceAccount машина уже заведена': 'A machine for this ServiceAccount already exists',
   'токен живет дольше суток: это уже статический секрет':
     'the token lives longer than a day: that is a static secret already',
@@ -59,6 +59,7 @@ const EXACT: Record<string, string> = {
   'Учётная запись только для просмотра — изменения запрещены':
     'This account is view-only: changes are not allowed',
   'Требуются права владельца панели': 'Panel owner rights are required',
+  'Требуются права администратора панели': 'Panel administrator rights are required',
   'Недостаточно прав для этого раздела': 'Not enough rights for this section',
   'Неверный пароль': 'Wrong password',
   'Нужен код второго фактора': 'A two-factor code is required',
@@ -362,6 +363,7 @@ const EXACT: Record<string, string> = {
   'автора отключили': 'the author was disabled',
   'автору сменили роль': "the author's role was changed",
   'сброшен владельцем': 'reset by the owner',
+  'сброшен админом': 'reset by an admin',
   // правка поверх чужой
   'Ключ изменили, пока вы его правили: ваша правка не записана':
     'The key was changed while you were editing it: your edit was not saved',

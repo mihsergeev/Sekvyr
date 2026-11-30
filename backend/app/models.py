@@ -40,7 +40,7 @@ class User(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     username: Mapped[str] = mapped_column(String(64), unique=True)
     password_hash: Mapped[str] = mapped_column(String(128))
-    # owner / maintainer / developer / viewer - см. app/roles.py. Права на
+    # owner / admin / maintainer / developer / viewer - см. app/roles.py. Права на
     # конкретные проекты дают политики (Policy), роль задает иерархию.
     role: Mapped[str] = mapped_column(String(16), default=OWNER)
     # Учетку не удаляют, а отключают, когда человек ушел: удаление увело бы за

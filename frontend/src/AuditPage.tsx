@@ -290,7 +290,7 @@ export function AuditPage() {
         <button className="ghost" disabled={saving || entries.length === 0} onClick={download}>
           {saving ? t('Собираем…') : t('Скачать файл')}
         </button>
-        {auth.isOwner && (
+        {auth.hasFullAccess && (
           <button className="ghost" onClick={verify}>
             {t('Проверить целостность')}
           </button>

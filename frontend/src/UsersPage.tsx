@@ -11,7 +11,7 @@ import {
   type PanelUser,
   type Role,
 } from './api'
-import { LEVELS, useAuth } from './auth'
+import { canManageRole, LEVELS, useAuth } from './auth'
 import { useDialogs } from './Dialogs'
 import { ErrorNote, Skeleton } from './Notes'
 import { useI18n } from './i18n'
@@ -30,6 +30,7 @@ import { formatDate } from './time'
 // i18n
 const ROLE_TITLES: Record<Role, string> = {
   owner: 'Владелец',
+  admin: 'Админ',
   maintainer: 'Ответственный',
   developer: 'Разработчик',
   viewer: 'Наблюдатель',
@@ -41,7 +42,8 @@ const ROLE_TITLES: Record<Role, string> = {
 // как набор возможностей.
 // i18n
 const ROLE_HINTS: Record<Role, string> = {
-  owner: 'Все проекты без выданного доступа, права, сейф, оповещения и бэкапы.',
+  owner: 'Все проекты без выданного доступа, назначение админов, права, сейф, оповещения и бэкапы.',
+  admin: 'Все проекты и настройки без выданного доступа. Управляет младшими ролями.',
   maintainer:
     'Серверы, учётные записи и журнал; окружения - в проектах, выданных целиком. Секреты - по выданному доступу, правки без подтверждения.',
   developer:
@@ -83,12 +85,12 @@ export function UsersPage() {
   // Роли строго ниже своей - ровно то, что разрешит бэкенд. Список собираем из
   // уровней, а не пишем руками: иначе новая роль появится в API и потеряется
   // в интерфейсе.
-  const grantable = (Object.keys(LEVELS) as Role[]).filter((r) => LEVELS[r] < auth.level)
+  const grantable = (Object.keys(LEVELS) as Role[]).filter((r) => canManageRole(auth.role, r))
 
   async function add() {
     const answer = await ask({
       title: t('Новая учётная запись'),
-      text: t('Доступ к секретам выдаётся в разделе «Доступ», роль его не даёт.'),
+      text: t('У владельца и админа есть доступ ко всем проектам. Для остальных права выдаются в разделе «Доступ».'),
       submit: t('Завести'),
       fields: [
         {
@@ -159,7 +161,7 @@ export function UsersPage() {
   async function changeRole(u: PanelUser) {
     const answer = await ask({
       title: `${t('Роль')}: ${u.username}`,
-      text: t('Доступ к секретам выдаётся в разделе «Доступ», роль его не даёт.'),
+      text: t('У владельца и админа есть доступ ко всем проектам. Для остальных права выдаются в разделе «Доступ».'),
       submit: t('Сохранить'),
       fields: [
         {
@@ -315,7 +317,7 @@ export function UsersPage() {
         <div className="card empty">
           <p className="empty-title">{users.length ? t('Ничего не нашлось') : t('Никого нет')}</p>
           <p className="muted small">
-            {t('Роль решает, какие разделы панели человек видит. Что он видит внутри проектов, задаётся правами в «Доступе».')}
+            {t('Роль определяет доступные разделы и порядок управления учётными записями.')}
           </p>
           {grantable.length > 0 && <button onClick={add}>{t('Новая учётная запись')}</button>}
         </div>
@@ -334,7 +336,7 @@ export function UsersPage() {
               {list.map((u) => {
                 // Распоряжаться можно только тем, кто строго ниже: то же
                 // правило проверяет и бэкенд.
-                const managed = LEVELS[u.role] < auth.level
+                const managed = canManageRole(auth.role, u.role)
                 return (
                   <div key={u.id} className={`user-row${u.disabled ? ' user-off' : ''}`}>
                     <span
@@ -386,7 +388,7 @@ export function UsersPage() {
                               >
                                 {t('Сбросить пароль')}
                               </button>
-                              {auth.isOwner && u.totp_enabled && (
+                              {auth.hasFullAccess && u.totp_enabled && (
                                 <button
                                   className="menu-item"
                                   onClick={() => {

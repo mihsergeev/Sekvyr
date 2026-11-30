@@ -11,7 +11,7 @@ from sqlalchemy import delete, select, update
 from app import access, audit, e2e2, e2e2_rotation, machines, secrets_store
 from app.api.machine import CurrentMachine
 from app.api.machines_admin import _require_read, _require_reach
-from app.deps import CurrentUser, MaintainerUser, OwnerUser, SessionDep, UnsealedBox, get_unsealed_box, peer_ip
+from app.deps import CurrentUser, MaintainerUser, PanelAdminUser, SessionDep, UnsealedBox, get_unsealed_box, peer_ip
 from app.models import (
     E2E2EnvironmentIdentity, E2E2Envelope, E2E2ProjectIdentity, E2E2ReaderGrant,
     E2E2Realm, E2E2View, E2E2AuthorityProjection, E2E2EpochReaderGrant,
@@ -149,7 +149,7 @@ async def reject_legacy(request: Request, user: CurrentUser, session: SessionDep
 
 
 @router.post("/views", status_code=201)
-async def register(request: Request, user: OwnerUser, session: SessionDep, _box: UnsealedBox):
+async def register(request: Request, user: PanelAdminUser, session: SessionDep, _box: UnsealedBox):
     data = e2e2.exact(await body(request, 16384), {"project_id", "environment_id", "context", "publisher_keys", "read_key_epoch", "publisher_policy_epoch"})
     e2e2.require(type(data["project_id"]) is int and type(data["environment_id"]) is int, "InvalidShape")
     ctx = e2e2.context(e2e2.exact(data["context"], e2e2.SCOPE))
@@ -258,7 +258,7 @@ async def index(view_id: str, request: Request, user: MaintainerUser, session: S
 
 
 @router.post("/views/{view_id}/readers")
-async def grant_reader(view_id: str, request: Request, user: OwnerUser, session: SessionDep, _box: UnsealedBox):
+async def grant_reader(view_id: str, request: Request, user: PanelAdminUser, session: SessionDep, _box: UnsealedBox):
     data = e2e2.exact(await body(request, e2e2.MAX_WRAP + 1024), {"machine_id", "wrapper"})
     e2e2.require(type(data["machine_id"]) is int, "InvalidShape")
     view = await get_view(session, view_id, lock=True)
@@ -288,7 +288,7 @@ async def grant_reader(view_id: str, request: Request, user: OwnerUser, session:
 
 
 @router.delete("/views/{view_id}/readers/{machine_id}", status_code=204)
-async def revoke_reader(view_id: str, machine_id: int, request: Request, user: OwnerUser, session: SessionDep):
+async def revoke_reader(view_id: str, machine_id: int, request: Request, user: PanelAdminUser, session: SessionDep):
     view = await get_view(session, view_id, lock=True)
     grant = await session.get(E2E2ReaderGrant, (view.id, machine_id))
     epochs = await session.execute(delete(E2E2EpochReaderGrant).where(E2E2EpochReaderGrant.view_id == view.id, E2E2EpochReaderGrant.machine_id == machine_id))
@@ -302,7 +302,7 @@ async def revoke_reader(view_id: str, machine_id: int, request: Request, user: O
 
 
 @router.post("/views/{view_id}/rotation-stage", status_code=201)
-async def stage_rotation(view_id: str, request: Request, user: OwnerUser, session: SessionDep, _box: UnsealedBox):
+async def stage_rotation(view_id: str, request: Request, user: PanelAdminUser, session: SessionDep, _box: UnsealedBox):
     data = e2e2.exact(await body(request, e2e2.MAX_ENVELOPE), {"envelope", "readers"})
     view = await get_view(session, view_id, lock=True)
     await manage(session, user, view)
@@ -343,7 +343,7 @@ async def stage_rotation(view_id: str, request: Request, user: OwnerUser, sessio
 
 
 @router.post("/views/{view_id}/rotation-project")
-async def project_rotation(view_id: str, request: Request, user: OwnerUser, session: SessionDep, _box: UnsealedBox):
+async def project_rotation(view_id: str, request: Request, user: PanelAdminUser, session: SessionDep, _box: UnsealedBox):
     e2e2.exact(await body(request, 1024), set())
     view = await get_view(session, view_id)
     await manage(session, user, view)

@@ -309,15 +309,13 @@ export function ProjectSettingsModal({
         <h3>{t('Настройки проекта')}</h3>
         <p className="muted small mono">{project.slug}</p>
 
-        {/* Название, группу, обязательные ключи и срок давности API меняет
-            только владельцу панели. Ответственный раньше видел поля и кнопку
-            "Сохранить", а получал "Требуются права владельца панели". */}
-        {!auth.isOwner && (
+        {/* Эти настройки API разрешает только владельцу и админу панели. */}
+        {!auth.hasFullAccess && (
           <p className="muted small">
-            {t('Название, группу и требования к ключам меняет владелец панели.')}
+            {t('Название, группу и требования к ключам меняет администратор панели.')}
           </p>
         )}
-        {auth.isOwner && (
+        {auth.hasFullAccess && (
         <div className="row-actions">
           <label style={{ flex: 1, minWidth: 200 }}>
             {t('Название')}
@@ -339,14 +337,14 @@ export function ProjectSettingsModal({
         </div>
         )}
 
-        {auth.isOwner && (
+        {auth.hasFullAccess && (
           <label>
             {t('Подтверждение изменений')}
             <select value={approval} onChange={(e) => setApproval(Number(e.target.value))}>
               <option value={0}>{t('не требуется')}</option>
               {/* Подтверждения ждет роль НИЖЕ порога: 30 - правки
                   разработчиков, 40 - еще и ответственных, сразу пишет только
-                  владелец. Раньше 40 выбрать было нельзя, а выставленный через
+                  владелец или админ. Раньше 40 выбрать было нельзя, а выставленный через
                   API порог select показывал первым пунктом, "не требуется". */}
               <option value={30}>{t('правки разработчиков')}</option>
               <option value={40}>{t('правки разработчиков и ответственных')}</option>
@@ -369,7 +367,7 @@ export function ProjectSettingsModal({
           </label>
         )}
 
-        {auth.isOwner && (
+        {auth.hasFullAccess && (
           <label>
             {t('Обязательные ключи')}
             <textarea
@@ -385,7 +383,7 @@ export function ProjectSettingsModal({
           </label>
         )}
 
-        {auth.isOwner && (
+        {auth.hasFullAccess && (
           <label>
             {t('Давним считать значение старше')}
             <select value={stale} onChange={(e) => setStale(Number(e.target.value))}>
@@ -466,7 +464,7 @@ export function ProjectSettingsModal({
                 </p>
                 {/* Режим - на весь проект: включает тот, кому проект выдан
                     целиком (или владелец). */}
-                {(auth.isOwner || project.manage) && (
+                {(auth.hasFullAccess || project.manage) && (
                   <div className="row-actions">
                     <button className="ghost danger-text" onClick={() => void turnOnE2e()}>
                       {t('Включить шифрование в браузере')}
@@ -528,7 +526,7 @@ export function ProjectSettingsModal({
           </>
         )}
 
-        {auth.isOwner && (
+        {auth.hasFullAccess && (
           <>
             <div className="menu-divider" />
             <div className="row-actions">
@@ -544,7 +542,7 @@ export function ProjectSettingsModal({
         {note && <p className="muted small">{note}</p>}
 
         <div className="row-actions dialog-actions">
-          {auth.isOwner ? (
+          {auth.hasFullAccess ? (
             <>
               <button className="ghost" onClick={leave}>
                 {t('Отмена')}

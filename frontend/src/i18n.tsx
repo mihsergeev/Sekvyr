@@ -51,6 +51,7 @@ const EN: Record<string, string> = {
   'Сбросить пароль': 'Reset password',
   'Новая учётная запись': 'New account',
   Владелец: 'Owner',
+  Админ: 'Admin',
   Ответственный: 'Maintainer',
   Разработчик: 'Developer',
   Наблюдатель: 'Viewer',
@@ -380,8 +381,8 @@ const EN: Record<string, string> = {
     'The server stops receiving this environment on its next request. The file already on it stays.',
   'права нет — файл больше не обновляется': 'no permission — the file is no longer updated',
   'по праву на весь проект': 'through a right to the whole project',
-  'Название, группу и требования к ключам меняет владелец панели.':
-    'The name, the group and the key requirements are changed by the panel owner.',
+  'Название, группу и требования к ключам меняет администратор панели.':
+    'Panel administrators can change the name, group and key requirements.',
   'не используется': 'not in use',
   'агент забирает': 'the agent pulls it',
   агент: 'agent',
@@ -436,8 +437,8 @@ const EN: Record<string, string> = {
   'поиск по логину и роли': 'search by login and role',
   'Сменить роль': 'Change role',
   'вход подтверждается кодом': 'sign-in is confirmed with a code',
-  'Роль решает, какие разделы панели человек видит. Что он видит внутри проектов, задаётся правами в «Доступе».':
-    'The role decides which sections of the panel a person sees. What they see inside projects is set by permissions in Access.',
+  'Роль определяет доступные разделы и порядок управления учётными записями.':
+    'The role determines which sections and account management actions are available.',
   'поиск по журналу: кто, что, над чем, адрес': 'search the log: who, what, on what, address',
   'Журнал пишется сам: вход, чтение значений, правки, выданные права.':
     'The log writes itself: sign-ins, value reads, edits, granted permissions.',
@@ -777,12 +778,14 @@ const EN: Record<string, string> = {
   'Без проекта': 'Without a project',
   'Приложения добавляются на странице сервера кнопкой «Подключить приложение».':
     'Applications are added on the server page with "Connect an application".',
-  'Все проекты без выданного доступа, права, сейф, оповещения и бэкапы.':
-    'All projects without granted access, permissions, the vault, alerts and backups.',
+  'Все проекты без выданного доступа, назначение админов, права, сейф, оповещения и бэкапы.':
+    'All projects without grants, admin accounts, permissions, the vault, alerts and backups.',
+  'Все проекты и настройки без выданного доступа. Управляет младшими ролями.':
+    'All projects and settings without grants. Manages users with lower roles.',
   'Серверы, учётные записи и журнал; окружения - в проектах, выданных целиком. Секреты - по выданному доступу, правки без подтверждения.':
     'Servers, accounts and the audit log; environments in projects granted as a whole. Secrets by granted access, edits without approval.',
-  'Доступ к секретам выдаётся в разделе «Доступ», роль его не даёт.':
-    'Access to secrets is granted in the Access section; a role does not give it.',
+  'У владельца и админа есть доступ ко всем проектам. Для остальных права выдаются в разделе «Доступ».':
+    'Owners and admins can access every project. Other roles need permissions from Access.',
   'Выдать доступ': 'Grant access',
   'Запереть панель?': 'Lock the panel?',
   'Значения перестанут читаться и отдаваться серверам, пока панель не отопрут снова.':

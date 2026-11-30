@@ -300,7 +300,7 @@ export function VaultPage({ onStatus }: { onStatus?: (s: VaultStatus) => void })
         />
         <h2>{t('Сейф')}</h2>
         <span className={`ops-state ${status.sealed ? 'stale-warn' : 'muted'}`}>{answer}</span>
-        {status.initialized && auth.isOwner && (
+        {status.initialized && auth.hasFullAccess && (
           <>
             {!status.sealed && (
               <button
@@ -487,7 +487,7 @@ export function VaultPage({ onStatus }: { onStatus?: (s: VaultStatus) => void })
           <span className="muted small">{t('Поколение ключа')}</span>
           <span className="mono small">{status.root_generation}</span>
 
-          {auth.isOwner && status.key_file_path && (
+          {auth.hasFullAccess && status.key_file_path && (
             <>
               <span className="muted small">{t('Ключ на сервере')}</span>
               <span className="small">
@@ -512,7 +512,7 @@ export function VaultPage({ onStatus }: { onStatus?: (s: VaultStatus) => void })
         </div>
       )}
 
-      {!status.initialized && auth.isOwner && !hasMaterial && (
+      {!status.initialized && auth.hasFullAccess && !hasMaterial && (
         <div className="card stack">
           <h3>{t('Создать сейф')}</h3>
           <p className="muted small">

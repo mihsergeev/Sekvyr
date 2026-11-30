@@ -26,7 +26,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import audit, settings_store
-from app.deps import OwnerUser, SessionDep, peer_ip
+from app.deps import PanelAdminUser, SessionDep, peer_ip
 
 router = APIRouter(prefix="/branding", tags=["branding"])
 
@@ -206,7 +206,7 @@ async def get_branding(session: SessionDep, response: Response) -> BrandingOut:
 
 @router.put("/company-name", response_model=BrandingOut)
 async def set_company_name(
-    body: CompanyNameIn, request: Request, user: OwnerUser, session: SessionDep
+    body: CompanyNameIn, request: Request, user: PanelAdminUser, session: SessionDep
 ) -> BrandingOut:
     await settings_store.upsert(session, COMPANY_NAME, body.company_name.strip())
     await audit.record(session, actor=user.username, action="branding_company_set", ip=peer_ip(request))
@@ -254,7 +254,7 @@ async def get_logo_dark(session: SessionDep, v: str = "") -> Response:
 async def save_branding(
     body: BrandingIn,
     request: Request,
-    user: OwnerUser,
+    user: PanelAdminUser,
     session: SessionDep,
 ) -> BrandingOut:
     """Логотип и его настройки. Файл необязателен, если логотип уже есть:
@@ -308,7 +308,7 @@ async def save_branding(
 
 
 @router.post("/reset", response_model=BrandingOut)
-async def reset_branding(request: Request, user: OwnerUser, session: SessionDep) -> BrandingOut:
+async def reset_branding(request: Request, user: PanelAdminUser, session: SessionDep) -> BrandingOut:
     """Вернуть стандартный логотип. Версия растет и здесь: иначе браузер показывал
     бы старую картинку из кэша по прежнему адресу."""
     await settings_store.lock(session, META, "{}")

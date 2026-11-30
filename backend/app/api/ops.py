@@ -21,7 +21,7 @@ from sqlalchemy import select
 from app import alerts, audit, backups, e2e2, emergency, machines, ratelimit, roles, settings_store, urlguard
 from app.api.auth import confirm_password, consume_totp, reauth_failed
 from app.config import get_settings
-from app.deps import OwnerUser, SessionDep, UnsealedBox, get_unsealed_box, peer_ip
+from app.deps import PanelAdminUser, SessionDep, UnsealedBox, get_unsealed_box, peer_ip
 from app.models import E2E2View, User
 
 router = APIRouter(prefix="/ops", tags=["ops"])
@@ -132,12 +132,12 @@ def _alerts_out(cfg: dict) -> AlertsOut:
 
 
 @router.get("/alerts", response_model=AlertsOut)
-async def get_alerts(_: OwnerUser, session: SessionDep) -> AlertsOut:
+async def get_alerts(_: PanelAdminUser, session: SessionDep) -> AlertsOut:
     return _alerts_out(await alerts.get_config(session))
 
 
 @router.put("/alerts", response_model=AlertsOut)
-async def put_alerts(body: AlertsIn, request: Request, user: OwnerUser, session: SessionDep):
+async def put_alerts(body: AlertsIn, request: Request, user: PanelAdminUser, session: SessionDep):
     """Пустое поле оставляет прежнее значение, "-" очищает канал.
 
     Такой договор нужен из-за маскирования: интерфейс не знает полного токена и
@@ -192,7 +192,7 @@ async def put_alerts(body: AlertsIn, request: Request, user: OwnerUser, session:
 
 
 @router.post("/alerts/test", response_model=TestOut)
-async def test_alerts(request: Request, user: OwnerUser, session: SessionDep) -> TestOut:
+async def test_alerts(request: Request, user: PanelAdminUser, session: SessionDep) -> TestOut:
     cfg = await alerts.get_config(session)
     if not alerts.enabled(cfg):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Каналы оповещений не настроены")
@@ -209,7 +209,7 @@ async def test_alerts(request: Request, user: OwnerUser, session: SessionDep) ->
 
 
 @router.get("/backup", response_model=BackupOut)
-async def backup_state(_: OwnerUser) -> BackupOut:
+async def backup_state(_: PanelAdminUser) -> BackupOut:
     state = backups.read_state(get_settings())
     return BackupOut(**state.__dict__)
 
@@ -218,7 +218,7 @@ async def backup_state(_: OwnerUser) -> BackupOut:
 async def emergency_archive(
     body: EmergencyIn,
     request: Request,
-    user: OwnerUser,
+    user: PanelAdminUser,
     session: SessionDep,
     box: UnsealedBox,
 ) -> Response:
@@ -272,7 +272,7 @@ async def emergency_archive(
         select(User.allow_ips).where(
             User.id == user.id,
             User.token_version == user.token_version,
-            User.role == roles.OWNER,
+            User.role.in_(roles.FULL_ACCESS_ROLES),
             User.disabled.is_(False),
         )
     )

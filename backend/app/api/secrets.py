@@ -1582,7 +1582,7 @@ async def env_events(
         detail = row.detail or ""
         if row.action not in _KEY_EVENTS and not whole_list:
             detail = ""
-        if user.role != roles.OWNER:
+        if not roles.has_full_access(user.role):
             if row.action in ("env_compared", "secret_matched"):
                 # Итог чужого поиска включает места за пределами этого окружения.
                 detail = ""
