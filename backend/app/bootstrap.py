@@ -8,6 +8,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app import alerts, audit, roles, settings_store
 from app.config import Settings
+from app.db import bump_token_version
+from app.deps import lock_user
 from app.models import User
 from app.security import MIN_PASSWORD_LEN, hash_password
 
@@ -82,6 +84,13 @@ async def ensure_owner(
             else:
                 log.info("создан владелец панели: %s", settings.admin_user)
         elif settings.admin_password_reset:
+            user = await lock_user(session, user.id)
+            if user is None or user.role != roles.OWNER:
+                log.warning(
+                    "Аварийный сброс пропущен: учётная запись %s не владелец панели",
+                    settings.admin_user,
+                )
+                return
             mark = _mark(settings)
             if hmac.compare_digest(await settings_store.get(session, RESET_MARK), mark):
                 log.warning(
@@ -94,12 +103,14 @@ async def ensure_owner(
             user.password_hash = hash_password(settings.admin_password)
             user.totp_enabled = False
             user.totp_secret = ""
+            user.totp_last_counter = 0
             user.disabled = False
+            user.disabled_by_level = None
             # Белый список адресов тоже снимается: владелец, который потерял
             # доступ из-за смены адреса, иначе остался бы запертым и после
             # аварийного сброса.
             user.allow_ips = ""
-            user.token_version += 1  # все прежние сессии становятся недействительны
+            await bump_token_version(session, user)
             await audit.record(
                 session,
                 actor="система",

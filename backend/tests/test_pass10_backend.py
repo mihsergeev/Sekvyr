@@ -155,6 +155,7 @@ async def test_a_reminder_waits_for_a_working_channel(client: httpx.AsyncClient,
         return {"webhook": "https://hooks.example/x"}
 
     monkeypatch.setattr(alerts, "get_config", cfg)
+    monkeypatch.setattr(get_settings(), "alert_webhook", "https://hooks.example/x")
     delivered: list[str] = []
     status = {"code": 502}
     original = httpx.AsyncClient

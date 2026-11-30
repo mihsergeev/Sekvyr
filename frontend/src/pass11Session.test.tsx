@@ -283,6 +283,32 @@ describe('вкладки делят сессию', () => {
     expect(screen.getByText(`${username} · Наблюдатель`)).toBeTruthy()
   })
 
+  it.each(['/access', '/ops'])('после понижения админа открывает проекты вместо %s', async (path) => {
+    const me = mountApp()
+    me.mockResolvedValueOnce({ ...OWNER, role: 'admin', role_title: 'Админ' })
+    vi.spyOn(api, 'listProjects').mockResolvedValue([])
+    vi.spyOn(api, 'listMachines').mockResolvedValue([])
+    window.history.replaceState(null, '', path)
+    wrap(<App />)
+    await settle()
+    expect(window.location.pathname).toBe(path)
+
+    me.mockResolvedValue({ ...OWNER, role: 'maintainer', level: 30, role_title: 'Ответственный' })
+    act(() => changeTokenFromAnotherTab('maintainer-token'))
+
+    expect(await screen.findByText('Доступа пока нет')).toBeTruthy()
+    expect(window.location.pathname).toBe('/')
+    fireEvent.keyDown(window, { key: 'g' })
+    fireEvent.keyDown(window, { key: path === '/access' ? 'a' : 'o' })
+    expect(window.location.pathname).toBe('/')
+
+    act(() => {
+      window.history.replaceState(null, '', path)
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+    expect(window.location.pathname).toBe('/')
+  })
+
   it('завершившаяся после смены сессии расшифровка не возвращает ключ в память', async () => {
     api.setToken('old-token')
     vi.stubGlobal('fetch', async (url: string) => Response.json(url.endsWith('/permissions') ? { read: true } : []))

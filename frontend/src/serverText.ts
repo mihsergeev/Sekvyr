@@ -60,6 +60,10 @@ const EXACT: Record<string, string> = {
     'This account is view-only: changes are not allowed',
   'Требуются права владельца панели': 'Panel owner rights are required',
   'Требуются права администратора панели': 'Panel administrator rights are required',
+  'Для назначения админа нужен новый пароль': 'Assigning the admin role requires a new password',
+  'Новый пароль можно задать только при назначении админа': 'A new password can only be set when assigning the admin role',
+  'Зеркало Bot API настраивается только в .env': 'The Bot API mirror can only be configured in .env',
+  'Настройки из .env меняются только на сервере': 'Settings from .env can only be changed on the server',
   'Недостаточно прав для этого раздела': 'Not enough rights for this section',
   'Неверный пароль': 'Wrong password',
   'Нужен код второго фактора': 'A two-factor code is required',
@@ -148,7 +152,9 @@ const EXACT: Record<string, string> = {
   'адрес должен начинаться с https:// — иначе оповещения уйдут открытым текстом':
     'the address must start with https://, otherwise alerts would travel in plain text',
   'в адресе не разобрать имя хоста': 'the address has no recognizable host name',
+  'в адресе не разобрать имя хоста или порт': 'the address has no recognizable host name or port',
   'в адресе не разобрать порт': 'the address has no recognizable port',
+  'Нет проверенного адреса для вебхука': 'There is no verified webhook address',
   'адреса внутренних сетей недопустимы': 'internal network addresses are not allowed',
   'адрес источника должен начинаться с http:// или https://':
     'the source address must start with http:// or https://',

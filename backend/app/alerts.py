@@ -29,7 +29,7 @@ import logging
 import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import settings_store
+from app import settings_store, urlguard
 from app.config import Settings, get_settings
 
 log = logging.getLogger("sekvyr.alerts")
@@ -41,72 +41,58 @@ last_delivery: bool | None = None
 
 TELEGRAM_TOKEN = "alert_telegram_token"
 TELEGRAM_CHAT = "alert_telegram_chat"
-TELEGRAM_API = "alert_telegram_api"
 WEBHOOK = "alert_webhook"
 AUDIT_WEBHOOK = "audit_webhook"
+EDITABLE = {
+    "telegram_token": TELEGRAM_TOKEN,
+    "telegram_chat": TELEGRAM_CHAT,
+    "webhook": WEBHOOK,
+    "audit_webhook": AUDIT_WEBHOOK,
+}
+
+
+def configured_in_env(settings: Settings) -> dict[str, str]:
+    configured = {
+        "telegram_token": settings.alert_telegram_token,
+        "telegram_chat": settings.alert_telegram_chat,
+        "telegram_api": settings.alert_telegram_api,
+        "webhook": settings.alert_webhook,
+        "audit_webhook": settings.audit_webhook,
+    }
+    return {field: value for field, raw in configured.items() if (value := raw.strip())}
 
 
 async def get_config(session: AsyncSession, settings: Settings | None = None) -> dict:
-    """Действующие настройки: что задано в панели, иначе - что пришло из `.env`.
+    """Действующие настройки: `.env` имеет приоритет перед настройками панели.
 
     Значения из окружения - это то же, чем пользуются скрипты обслуживания
     (`ops/backup.sh`, `ops/panel-watchdog.sh`): сторож должен уметь позвать на
     помощь, когда панели уже нет и спросить настройки не у кого.
     """
     settings = settings or get_settings()
-    stored = await settings_store.get_many(session, "alert_")
-    audit_stored = await settings_store.get(session, AUDIT_WEBHOOK, "")
-    return {
-        "telegram_token": stored.get(TELEGRAM_TOKEN) or settings.alert_telegram_token,
-        "telegram_chat": stored.get(TELEGRAM_CHAT) or settings.alert_telegram_chat,
-        # Зеркало Bot API: для сетей, где api.telegram.org недоступен.
-        "telegram_api": stored.get(TELEGRAM_API) or settings.alert_telegram_api,
-        "webhook": stored.get(WEBHOOK) or settings.alert_webhook,
-        "audit_webhook": audit_stored or settings.audit_webhook,
-    }
+    stored = await settings_store.get_keys(session, *EDITABLE.values())
+    configured = {field: stored.get(key, "") for field, key in EDITABLE.items()}
+    configured["telegram_api"] = ""
+    return {**configured, **configured_in_env(settings)}
 
 
 async def set_config(
     session: AsyncSession,
-    *,
-    telegram_token: str,
-    telegram_chat: str,
-    telegram_api: str,
-    webhook: str,
-    audit_webhook: str,
+    updates: dict[str, str],
 ) -> None:
-    await settings_store.put(session, TELEGRAM_TOKEN, telegram_token.strip())
-    await settings_store.put(session, TELEGRAM_CHAT, telegram_chat.strip())
-    await settings_store.put(session, TELEGRAM_API, telegram_api.strip().rstrip("/"))
-    await settings_store.put(session, WEBHOOK, webhook.strip())
-    await settings_store.put(session, AUDIT_WEBHOOK, audit_webhook.strip())
+    for field, value in updates.items():
+        await settings_store.upsert(session, EDITABLE[field], value)
 
 
 def enabled(cfg: dict) -> bool:
     return bool((cfg.get("telegram_token") and cfg.get("telegram_chat")) or cfg.get("webhook"))
 
 
-def _redact(text: str, *secrets: str) -> str:
-    for item in secrets:
-        if item and len(item) >= 8:
-            text = text.replace(item, "***")
-    return text
-
-
-def _error_text(exc: Exception, *secrets: str) -> str:
-    """Короткое описание ошибки БЕЗ секретов.
-
-    httpx кладет полный адрес запроса в текст ошибки, а у Telegram токен стоит
-    прямо в пути. Такой текст уезжал бы в ответ на "проверить", в журнал и в
-    вывод `docker logs`, поэтому сообщение собираем сами и на всякий случай
-    затираем известные секреты.
-    """
+def delivery_error(exc: Exception) -> str:
+    """URL и ответ получателя могут содержать реквизиты интеграции."""
     if isinstance(exc, httpx.HTTPStatusError):
-        body = (exc.response.text or "").strip()[:200]
-        message = f"HTTP {exc.response.status_code}" + (f": {body}" if body else "")
-    else:
-        message = f"{type(exc).__name__}: {exc}"
-    return _redact(message, *secrets)
+        return f"HTTP {exc.response.status_code}"
+    return type(exc).__name__
 
 
 def _telegram_html(text: str, link: str) -> str:
@@ -120,9 +106,11 @@ async def send(cfg: dict, text: str, link: str = "") -> list[str]:
     """Шлет текст во все настроенные каналы. Возвращает список ошибок."""
     global last_delivery
     errors: list[str] = []
+    settings = get_settings()
     token, chat = cfg.get("telegram_token"), cfg.get("telegram_chat")
     if token and chat:
-        base = (cfg.get("telegram_api") or "https://api.telegram.org").rstrip("/")
+        # Реквизит бота передаётся только штатному Telegram API или зеркалу сервера.
+        base = (settings.alert_telegram_api.strip() or "https://api.telegram.org").rstrip("/")
         url = f"{base}/bot{token}/sendMessage"
         payload: dict = {"chat_id": chat, "disable_web_page_preview": True}
         if link:
@@ -131,11 +119,11 @@ async def send(cfg: dict, text: str, link: str = "") -> list[str]:
         else:
             payload["text"] = text
         try:
-            async with httpx.AsyncClient(timeout=10) as http:
+            async with httpx.AsyncClient(timeout=10, follow_redirects=False) as http:
                 response = await http.post(url, json=payload)
                 response.raise_for_status()
         except Exception as exc:  # noqa: BLE001 - оповещение не роняет дело
-            message = _error_text(exc, token, url, base)
+            message = delivery_error(exc)
             errors.append(f"Telegram: {message}")
             log.warning("оповещение в Telegram не ушло: %s", message)
 
@@ -144,11 +132,12 @@ async def send(cfg: dict, text: str, link: str = "") -> list[str]:
             body: dict = {"text": text}
             if link:
                 body["link"] = link
-            async with httpx.AsyncClient(timeout=10) as http:
-                response = await http.post(cfg["webhook"], json=body)
-                response.raise_for_status()
+            response = await urlguard.post_webhook(
+                cfg["webhook"], body, timeout=10, trusted=cfg["webhook"] == settings.alert_webhook.strip()
+            )
+            response.raise_for_status()
         except Exception as exc:  # noqa: BLE001
-            message = _error_text(exc, cfg["webhook"])
+            message = delivery_error(exc)
             errors.append(f"Вебхук: {message}")
             log.warning("оповещение в вебхук не ушло: %s", message)
     last_delivery = not errors

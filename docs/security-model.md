@@ -98,7 +98,9 @@ how that rule is kept. Who can attack the panel and what stops them is in the
   strictly below their own. Likewise only a role strictly below one's own can be
   granted, so nobody can promote themselves or touch an equal. The last active
   owner can be neither disabled nor demoted. Only an owner can grant or revoke
-  the admin role. Admins can manage accounts below them.
+  the admin role. Admins can manage accounts below them. Promoting an existing
+  account to Admin requires a different password in the same change. Active
+  two-factor authentication stays enabled and existing sessions end.
 - A disabled account is turned back on only by a role at or above the one that
   disabled it: otherwise a maintainer would bring back someone the owner had
   removed. Accounts disabled before 1.0.1 count as disabled by the owner.

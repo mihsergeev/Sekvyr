@@ -33,7 +33,7 @@ kubectl get --raw /.well-known/openid-configuration  # public issuer metadata
 In the panel: Servers, menu "...", "Add a cluster" (name, `issuer`, `audience`,
 keys). Then, in the same menu, "Identity in a cluster" with this cluster, the
 namespace and the ServiceAccount name, and grant it an environment: the panel
-owner does it in the Access section (only the owner sees it), a maintainer with
+owner or an admin does it in the Access section, a maintainer with
 "Connect an application" on the identity's page under Servers.
 
 Then [agent-sidecar.yaml](agent-sidecar.yaml): an init container writes the file

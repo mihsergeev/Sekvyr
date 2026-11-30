@@ -355,7 +355,23 @@ async def covers_whole(
     if has_full_access(user.role):
         return True
     policies = await policies_for(session, user)
-    now = datetime.now(timezone.utc)
+    return covers_whole_with_policies(
+        policies, user, action, project_id, env_id, paths, datetime.now(timezone.utc)
+    )
+
+
+def covers_whole_with_policies(
+    policies: list[Policy],
+    user: User,
+    action: str,
+    project_id: int,
+    env_id: int,
+    paths: Iterable[str],
+    now: datetime,
+) -> bool:
+    """Проверка всего окружения по загруженным политикам и состоянию учётки."""
+    if has_full_access(user.role):
+        return True
     return all(
         decide(policies, user, action, Scope(project_id=project_id, environment_id=env_id, path=path), now)
         for path in interesting_paths(policies, paths)

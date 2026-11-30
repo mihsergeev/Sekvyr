@@ -16,7 +16,7 @@ from typing import Annotated
 
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import machines, roles
@@ -37,6 +37,17 @@ _WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 _SELF_SERVICE_PREFIX = "/api/auth/"
 
 
+async def lock_user(session: AsyncSession, user_id: int) -> User | None:
+    """Зафиксировать состояние учётки до завершения текущей транзакции."""
+    if session.get_bind().dialect.name == "sqlite":
+        # SQLite не поддерживает FOR UPDATE. No-op занимает блокировку записи.
+        await session.execute(
+            update(User).where(User.id == user_id).values(token_version=User.token_version)
+            .execution_options(synchronize_session=False)
+        )
+    return await session.get(User, user_id, with_for_update=True, populate_existing=True)
+
+
 async def get_current_user(
     request: Request,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
@@ -54,8 +65,15 @@ async def get_current_user(
     if user is None or user.disabled:
         raise unauthorized
     # токен, выпущенный до смены пароля (иная версия), больше не действителен
-    if payload.get("ver", 0) != user.token_version:
+    version = payload.get("ver", 0)
+    if version != user.token_version:
         raise unauthorized
+    # Смена/отключение Admin и его операции записи сериализуются по учётке.
+    # Блокировка берётся до окружений, политик и журнала и живёт до коммита.
+    if user.role == roles.ADMIN and request.method in _WRITE_METHODS:
+        user = await lock_user(session, user.id)
+        if user is None or user.disabled or version != user.token_version:
+            raise unauthorized
     # Адрес проверяем на каждом запросе, а не только при входе: иначе токен,
     # уехавший вместе с сессией, работал бы откуда угодно до конца своего срока.
     if not machines.ip_allowed(user.allow_ips, peer_ip(request)):

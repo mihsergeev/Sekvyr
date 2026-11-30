@@ -74,9 +74,8 @@ project password twice and warns about the price. Afterwards:
 1. Open an environment - the panel asks for the project password. The key stays
    in this tab until you press "Lock" or close it.
 2. Add keys as usual: the browser seals the values itself.
-3. Grant machines access, as always: the panel owner in the Access section
-   (only the owner sees it), a maintainer with "Connect an application" on the
-   server's page.
+3. Owners and admins grant machines access in the Access section. A maintainer
+   uses "Connect an application" on the server's page.
 4. Come back to the project settings and grant each machine the project key. The
    table shows who has it and who does not.
 

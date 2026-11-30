@@ -354,6 +354,7 @@ async def test_notify_later_channel_combinations(client: httpx.AsyncClient, owne
         return original(*args, **kwargs)
 
     monkeypatch.setattr(alerts.httpx, "AsyncClient", fake)
+    monkeypatch.setattr(alerts.get_settings(), "alert_webhook", "https://h.example/x")
     factory = _app(client).state.session_factory
     cfgs = {
         "none": {},

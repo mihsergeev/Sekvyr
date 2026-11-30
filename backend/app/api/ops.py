@@ -1,6 +1,6 @@
 """Обслуживание: оповещения, состояние бэкапа, аварийный архив.
 
-Раздел для владельца панели, а не для того, кто ей пользуется. Здесь три вещи,
+Раздел для владельца и администратора панели. Здесь три вещи,
 которые нужны в день происшествия и которые поздно настраивать в этот же день:
 
   * каналы оповещений и копия журнала наружу;
@@ -8,17 +8,19 @@
   * аварийный архив: все значения одним запечатанным файлом.
 
 Про архив стоит сказать прямо: это единственное место, где секреты выходят из
-панели все сразу. Поэтому он требует пароля владельца и второго фактора,
+панели все сразу. Поэтому он требует своего пароля и второго фактора, если он включен,
 пишется в журнал и уходит в оповещения. Спрятать сборку архива нельзя.
 """
 
 from __future__ import annotations
 
+from urllib.parse import urlsplit
+
 from fastapi import APIRouter, HTTPException, Request, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from app import alerts, audit, backups, e2e2, emergency, machines, ratelimit, roles, settings_store, urlguard
+from app import alerts, audit, backups, e2e2, emergency, machines, ratelimit, roles, urlguard
 from app.api.auth import confirm_password, consume_totp, reauth_failed
 from app.config import get_settings
 from app.deps import PanelAdminUser, SessionDep, UnsealedBox, get_unsealed_box, peer_ip
@@ -36,12 +38,7 @@ CLEAR = "-"  # так канал выключают
 
 
 class AlertsOut(BaseModel):
-    """Токен и адреса наружу не отдаем целиком: панель показывает только хвост.
-
-    Смысл не в недоверии владельцу, а в том, что интерфейс открыт в браузере,
-    попадает на снимки экрана и в записи демонстраций. Полное значение владелец
-    и так знает - он его вводил.
-    """
+    """Для токена и адресов панель показывает только маскированные значения."""
 
     telegram_token: str = ""
     telegram_chat: str = ""
@@ -100,34 +97,27 @@ def _mask_url(value: str) -> str:
     """Адрес вебхука - тоже секрет: в нем обычно лежит одноразовый путь."""
     if not value:
         return ""
-    head, _, rest = value.partition("://")
-    host = rest.split("/")[0] if rest else ""
-    # user:pass@host - тоже секрет, показываем только сам хост.
-    host = host.rsplit("@", 1)[-1]
-    return f"{head}://{host}/•••" if host else "•••"
+    try:
+        url = urlsplit(value)
+        host, port = url.hostname, url.port
+    except ValueError:
+        return "•••"
+    if not host or url.scheme not in {"http", "https"}:
+        return "•••"
+    if ":" in host:
+        host = f"[{host}]"
+    return f"{url.scheme}://{host}{f':{port}' if port is not None else ''}/•••"
 
 
 def _alerts_out(cfg: dict) -> AlertsOut:
-    settings = get_settings()
-    from_env = [
-        name
-        for name, value in (
-            ("telegram_token", settings.alert_telegram_token),
-            ("telegram_chat", settings.alert_telegram_chat),
-            ("telegram_api", settings.alert_telegram_api),
-            ("webhook", settings.alert_webhook),
-            ("audit_webhook", settings.audit_webhook),
-        )
-        if value
-    ]
     return AlertsOut(
         telegram_token=_tail(cfg["telegram_token"]),
         telegram_chat=cfg["telegram_chat"],
-        telegram_api=cfg["telegram_api"],
+        telegram_api=_mask_url(cfg["telegram_api"]),
         webhook=_mask_url(cfg["webhook"]),
         audit_webhook=_mask_url(cfg["audit_webhook"]),
         enabled=alerts.enabled(cfg),
-        from_env=from_env,
+        from_env=list(alerts.configured_in_env(get_settings())),
     )
 
 
@@ -144,33 +134,30 @@ async def put_alerts(body: AlertsIn, request: Request, user: PanelAdminUser, ses
     не может прислать его обратно, а "прислали пустое - значит стереть" однажды
     выключит оповещения при сохранении соседней настройки.
     """
-    stored = await settings_store.get_many(session, "alert_")
-    current = {
-        "telegram_token": stored.get(alerts.TELEGRAM_TOKEN, ""),
-        "telegram_chat": stored.get(alerts.TELEGRAM_CHAT, ""),
-        "telegram_api": stored.get(alerts.TELEGRAM_API, ""),
-        "webhook": stored.get(alerts.WEBHOOK, ""),
-        "audit_webhook": await settings_store.get(session, alerts.AUDIT_WEBHOOK, ""),
-    }
-    new = dict(current)
-    for field in new:
+    if body.telegram_api.strip():
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Зеркало Bot API настраивается только в .env")
+    from_env = alerts.configured_in_env(get_settings())
+    updates = {}
+    for field in alerts.EDITABLE:
         incoming = getattr(body, field).strip()
         if incoming == KEEP:
             continue
-        new[field] = "" if incoming == CLEAR else incoming
+        if field in from_env:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "Настройки из .env меняются только на сервере")
+        updates[field] = "" if incoming == CLEAR else incoming
 
     # Адреса, по которым панель пойдет сама, проверяем до сохранения.
-    for label, value in (
-        ("Вебхук", new["webhook"]),
-        ("Приёмник журнала", new["audit_webhook"]),
-        ("Зеркало Bot API", new["telegram_api"]),
+    for field, label in (
+        ("webhook", "Вебхук"),
+        ("audit_webhook", "Приёмник журнала"),
     ):
         try:
-            await urlguard.check_outbound_url(value)
+            await urlguard.check_outbound_url(updates.get(field, ""))
         except urlguard.UrlNotAllowed as exc:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, f"{label}: {exc}") from exc
 
-    await alerts.set_config(session, **new)
+    await alerts.set_config(session, updates)
+    new = await alerts.get_config(session)
     channels = []
     if new["telegram_token"] and new["telegram_chat"]:
         channels.append("telegram")
@@ -188,7 +175,7 @@ async def put_alerts(body: AlertsIn, request: Request, user: PanelAdminUser, ses
         ip=peer_ip(request),
     )
     await session.commit()
-    return _alerts_out(await alerts.get_config(session))
+    return _alerts_out(new)
 
 
 @router.post("/alerts/test", response_model=TestOut)

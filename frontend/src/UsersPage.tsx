@@ -135,15 +135,14 @@ export function UsersPage() {
     }
   }
 
-  /** Что встанет без этой учетки: строки для окна подтверждения. Ошибка
-      подсчета не мешает самому действию, просто предупреждать нечем. */
-  async function fallout(u: PanelUser, machinesToo: boolean): Promise<string[]> {
+  /** Последствия отключения или смены роли для окна подтверждения. */
+  async function fallout(u: PanelUser, role?: Role): Promise<string[]> {
     try {
-      const deps = await userDependents(u.id)
+      const deps = await userDependents(u.id, role)
       const lines: string[] = []
-      if (machinesToo && (deps.machines > 0 || deps.clusters > 0)) {
+      if (deps.machines > 0 || deps.clusters > 0) {
         lines.push(
-          t('Перестанут получать значения: серверов {m}, кластеров {c}. Вернуть их можно, забрав на себя на странице сервера.', {
+          t('Перестанут получать значения: серверов {m}, кластеров {c}.', {
             m: deps.machines,
             c: deps.clusters,
           }),
@@ -154,15 +153,17 @@ export function UsersPage() {
       }
       return lines
     } catch {
-      return []
+      return [t('Не удалось проверить, какие серверы, кластеры и ожидающие правки затронет действие.')]
     }
   }
 
   async function changeRole(u: PanelUser) {
+    let lines: string[] = []
     const answer = await ask({
       title: `${t('Роль')}: ${u.username}`,
       text: t('У владельца и админа есть доступ ко всем проектам. Для остальных права выдаются в разделе «Доступ».'),
-      submit: t('Сохранить'),
+      submit: (values) =>
+        values.role === 'admin' && values.role !== u.role ? t('Дальше') : t('Сохранить'),
       fields: [
         {
           name: 'role',
@@ -176,14 +177,37 @@ export function UsersPage() {
           value: u.role,
         },
       ],
+      send: async ({ role }) => {
+        if (role !== u.role) lines = await fallout(u, role as Role)
+      },
     })
     if (!answer || answer.role === u.role) return
-    // Ниже ответственного учетка перестает держать доступ своих серверов, а
-    // ее ожидающие правки снимаются при любой смене роли.
-    const lines = await fallout(
-      u,
-      LEVELS[u.role] >= LEVELS.maintainer && LEVELS[answer.role as Role] < LEVELS.maintainer,
-    )
+    const role = answer.role as Role
+    if (role === 'admin') {
+      const promoted = await ask({
+        title: t('Назначить админа?'),
+        text: [
+          u.username,
+          t('Задайте новый пароль для назначения админа. Прежние сессии закроются, а включённый второй фактор сохранится.'),
+          ...lines,
+        ].join('\n'),
+        submit: t('Назначить'),
+        fields: [
+          {
+            name: 'password',
+            label: t('Новый пароль'),
+            type: 'password',
+            hint: t('Пароль не короче {n} символов', { n: MIN_PASSWORD_LEN }),
+            check: (v) => passwordProblem(v, t),
+          },
+        ],
+        send: async ({ password }) => {
+          await updateUser(u.id, { role, new_password: password })
+        },
+      })
+      if (promoted) await reload()
+      return
+    }
     if (lines.length > 0) {
       const yes = await confirm({
         title: t('Сменить роль?'),
@@ -194,7 +218,7 @@ export function UsersPage() {
       if (!yes) return
     }
     try {
-      await updateUser(u.id, { role: answer.role as Role })
+      await updateUser(u.id, { role })
       await reload()
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
@@ -228,7 +252,7 @@ export function UsersPage() {
 
   async function toggle(u: PanelUser) {
     if (!u.disabled) {
-      const lines = await fallout(u, LEVELS[u.role] >= LEVELS.maintainer)
+      const lines = await fallout(u)
       const yes = await confirm({
         title: t('Отключить учётную запись?'),
         text: [`${u.username} — ${t('вход закроется сразу, а имя останется в журнале')}`, ...lines].join('\n'),
@@ -269,7 +293,7 @@ export function UsersPage() {
     }
   }
 
-  /** Человек потерял телефон: снять второй фактор может только владелец. */
+  /** Сброс второго фактора для учётки с младшей ролью. */
   async function resetTotp(u: PanelUser) {
     const yes = await confirm({
       title: t('Снять второй фактор?'),
@@ -337,6 +361,7 @@ export function UsersPage() {
                 // Распоряжаться можно только тем, кто строго ниже: то же
                 // правило проверяет и бэкенд.
                 const managed = canManageRole(auth.role, u.role)
+                const enableBlocked = u.disabled && u.can_enable === false
                 return (
                   <div key={u.id} className={`user-row${u.disabled ? ' user-off' : ''}`}>
                     <span
@@ -410,6 +435,8 @@ export function UsersPage() {
                               </button>
                               <button
                                 className={`menu-item${u.disabled ? '' : ' menu-item-danger'}`}
+                                disabled={enableBlocked}
+                                title={enableBlocked ? t('Учётную запись отключила роль выше вашей.') : undefined}
                                 onClick={() => {
                                   setMenu(null)
                                   void toggle(u)

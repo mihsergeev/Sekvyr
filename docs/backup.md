@@ -25,9 +25,9 @@ vault was created, the key lives as shares held by different people, as one key
 in your password manager, or as a file on the server.
 
 **The emergency archive.** Every value in plain text inside one file sealed with
-a password the owner chooses when building it, in the Maintenance section. This
-is the only file where all the secrets sit together without the root key, so
-treat it as the keys to everything.
+a password chosen by the owner or admin in the Maintenance section. This is the
+only file where all the secrets sit together without the root key, so treat it as
+the keys to everything.
 
 ## Setting backups up
 

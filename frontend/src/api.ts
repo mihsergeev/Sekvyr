@@ -273,6 +273,7 @@ export type PanelUser = {
   role: Role
   role_title: string
   disabled: boolean
+  can_enable?: boolean | null
   totp_enabled: boolean
   /** Откуда пускать: адреса и подсети через пробел. Пусто - откуда угодно. */
   allow_ips: string
@@ -299,15 +300,15 @@ export type UserChange = PanelUser & {
 
 export const updateUser = (
   id: number,
-  body: { role?: Role; disabled?: boolean; allow_ips?: string },
+  body: { role?: Role; disabled?: boolean; allow_ips?: string; new_password?: string },
 ) =>
   api<UserChange>(`/api/users/${id}`, { method: 'PATCH', body: JSON.stringify(body) })
 
-/** Что встанет, если учетку отключить или понизить ниже ответственного. */
+/** Последствия отключения или перехода на указанную роль. */
 export type UserDependents = { machines: number; clusters: number; proposals: number }
 
-export const userDependents = (id: number) =>
-  api<UserDependents>(`/api/users/${id}/dependents`)
+export const userDependents = (id: number, role?: Role) =>
+  api<UserDependents>(`/api/users/${id}/dependents${role ? `?${new URLSearchParams({ role })}` : ''}`)
 
 /** Снять второй фактор с чужой учетки (администратор панели для младших ролей). */
 export const resetUserTotp = (id: number) =>

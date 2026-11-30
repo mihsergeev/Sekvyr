@@ -10,7 +10,7 @@
 #      cluster keys (kubectl get --raw /openid/v1/jwks);
 #   2) Servers -> menu "..." -> "Identity in a cluster": this cluster, the
 #      namespace and the ServiceAccount below;
-#   3) the panel owner grants it the environment in the Access section.
+#   3) the panel owner or an admin grants it the environment in the Access section.
 ---
 apiVersion: v1
 kind: ServiceAccount

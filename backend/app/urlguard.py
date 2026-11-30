@@ -1,27 +1,13 @@
-"""Проверка адресов, по которым панель ходит САМА (вебхуки, зеркало Bot API).
-
-Эти адреса задает человек в интерфейсе, а запрос уходит из контейнера панели -
-изнутри периметра, откуда видно и базу, и соседние сервисы. Без проверки это
-готовый SSRF: достаточно сохранить вебхук вида `http://127.0.0.1:8000/api/...`
-или адрес соседнего контейнера, и панель постучится туда сама, а ответ вернется
-в тексте ошибки. Схема `http` вдобавок отправила бы содержимое оповещений
-открытым текстом через произвольный хост - а в оповещениях панели про секреты
-идет речь о том, кто и к какому окружению обращался.
-
-Проверяем при СОХРАНЕНИИ настройки, а не при каждой отправке: так человек видит
-внятную ошибку сразу, а доставка оповещения не начинает зависеть от резолвера
-ровно в тот момент, когда оповещение нужнее всего.
-
-Остаточный риск - DNS rebinding: имя резолвится в публичный адрес при
-сохранении и во внутренний позже. Для настройки, доступной только владельцу за
-белым списком адресов, это приемлемо и записано в модели угроз.
-"""
+"""Проверка адресов вебхуков и источников переноса секретов."""
 
 from __future__ import annotations
 
 import asyncio
 import ipaddress
+import socket
 from urllib.parse import urlparse
+
+import httpx
 
 
 class UrlNotAllowed(ValueError):
@@ -50,7 +36,8 @@ def _is_global(ip: str) -> bool:
     except ValueError:
         return False
     return not (
-        addr.is_private
+        not addr.is_global
+        or addr.is_private
         or addr.is_loopback
         or addr.is_link_local
         or addr.is_reserved
@@ -67,21 +54,21 @@ def _port(parsed) -> int | None:
         raise UrlNotAllowed("в адресе не разобрать порт") from exc
 
 
-async def check_outbound_url(raw: str) -> None:
-    """Бросает UrlNotAllowed, если по этому адресу панели ходить нельзя.
-    Пустая строка - это "канал выключен", её пропускаем."""
-    url = (raw or "").strip()
-    if not url:
-        return
-    parsed = urlparse(url)
-    if parsed.scheme != "https":
+async def _outbound_target(raw: str) -> tuple[httpx.URL, list[str]]:
+    try:
+        url = httpx.URL(raw.strip())
+    except httpx.InvalidURL as exc:
+        raise UrlNotAllowed("в адресе не разобрать имя хоста или порт") from exc
+    if url.scheme != "https":
         raise UrlNotAllowed(
             "адрес должен начинаться с https:// — иначе оповещения уйдут открытым текстом"
         )
-    host = parsed.hostname
+    host = url.raw_host.decode("ascii")
     if not host:
         raise UrlNotAllowed("в адресе не разобрать имя хоста")
-    port = _port(parsed)
+    port = url.port
+    if port is not None and not 1 <= port <= 65535:
+        raise UrlNotAllowed("в адресе не разобрать порт")
 
     # Литеральный адрес проверяем без резолва.
     try:
@@ -91,20 +78,55 @@ async def check_outbound_url(raw: str) -> None:
     else:
         if not _is_global(host):
             raise UrlNotAllowed("адреса внутренних сетей недопустимы")
-        return
+        return url, [host]
 
     loop = asyncio.get_running_loop()
     try:
-        infos = await loop.getaddrinfo(host, port or 443)
+        async with asyncio.timeout(5):
+            infos = await loop.getaddrinfo(host, port or 443, type=socket.SOCK_STREAM)
     except OSError as exc:
-        raise UrlNotAllowed(f"имя «{host}» не резолвится: {exc.strerror or exc}") from exc
+        detail = exc.strerror or str(exc)
+        raise UrlNotAllowed(f"имя «{host}» не резолвится" + (f": {detail}" if detail else "")) from exc
     if not infos:
         raise UrlNotAllowed(f"имя «{host}» не резолвится")
     # Все адреса имени должны быть публичными: имя, отдающее и публичный, и
     # внутренний адрес, иначе проезжает проверку по счастливой случайности.
-    for info in infos:
-        if not _is_global(info[4][0]):
-            raise UrlNotAllowed(f"имя «{host}» указывает на внутренний адрес {info[4][0]}")
+    addresses = list(dict.fromkeys(info[4][0] for info in infos))
+    for address in addresses:
+        if not _is_global(address):
+            raise UrlNotAllowed(f"имя «{host}» указывает на внутренний адрес {address}")
+    return url, addresses
+
+
+async def check_outbound_url(raw: str) -> None:
+    """Проверка до сохранения, чтобы сразу показать ошибку в настройке."""
+    if raw.strip():
+        await _outbound_target(raw)
+
+
+async def post_webhook(raw: str, body: dict, *, timeout: float, trusted: bool) -> httpx.Response:
+    """Для адресов из панели соединяемся с проверенным IP, сохраняя имя для TLS."""
+    if trusted:
+        async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as http:
+            return await http.post(raw, json=body)
+
+    async with asyncio.timeout(timeout):
+        url, addresses = await _outbound_target(raw)
+        # Даем следующему адресу шанс, если выбранный маршрут недоступен.
+        attempt_timeout = httpx.Timeout(timeout, connect=min(3.0, timeout))
+        async with httpx.AsyncClient(timeout=attempt_timeout, follow_redirects=False, trust_env=False) as http:
+            for index, address in enumerate(addresses):
+                try:
+                    return await http.post(
+                        url.copy_with(host=address),
+                        json=body,
+                        headers={"Host": url.netloc.decode("ascii")},
+                        extensions={"sni_hostname": url.raw_host.decode("ascii")},
+                    )
+                except (httpx.ConnectError, httpx.ConnectTimeout):
+                    if index == len(addresses) - 1:
+                        raise
+    raise RuntimeError("Нет проверенного адреса для вебхука")
 
 
 def _is_panel_side(ip: str) -> bool:
@@ -131,8 +153,8 @@ async def check_source_url(raw: str) -> None:
     разрешены, в отличие от вебхуков. Закрыто только то, где Vault быть не
     может. Имя, которое не резолвится, пропускаем: запрос по нему никуда не
     уйдет, а ошибку человеку понятнее увидеть ту, что вернет сам поход.
-    Остаточный риск тот же, что у вебхуков, - DNS rebinding между проверкой и
-    запросом. Тело чужого ответа панель при этом не пересказывает
+    Для источников переноса остается риск смены DNS между проверкой и запросом.
+    Тело чужого ответа панель при этом не пересказывает
     (importers._detail), так что такой обход дает только "есть ли там что-то".
     """
     parsed = urlparse((raw or "").strip())

@@ -75,10 +75,9 @@ async def manage(session, user, view):
 
 async def whole_machine(session, machine, view):
     policies = await machines.effective_policies(session, machine)
-    now = datetime.now(timezone.utc)
-    if not all(machines.decide(policies, access.READ,
-        access.Scope(project_id=view.project_id, environment_id=view.environment_id, path=path), now)
-        for path in access.interesting_paths(policies, [])):
+    if not machines.reads_whole(
+        policies, view.project_id, view.environment_id, datetime.now(timezone.utc)
+    ):
         reject("AccessDenied", 403)
 
 

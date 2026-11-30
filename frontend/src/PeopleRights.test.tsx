@@ -6,7 +6,7 @@
  * его на себя.
  */
 
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as api from './api'
 import { AuthProvider, toAuth } from './auth'
@@ -119,6 +119,70 @@ describe('админ панели', () => {
     expect(screen.queryByRole('radio', { name: /^Админ/ })).toBeNull()
     expect(screen.queryByRole('radio', { name: /^Владелец/ })).toBeNull()
     expect(screen.getByRole('radio', { name: /^Ответственный/ })).toBeTruthy()
+  })
+
+  it('при повышении до админа отправляет новый пароль вместе с ролью', async () => {
+    const junior = { ...person(2, 'lead', 'maintainer'), totp_enabled: true }
+    vi.spyOn(api, 'listUsers').mockResolvedValue([junior])
+    vi.spyOn(api, 'userDependents').mockResolvedValue({ machines: 0, clusters: 0, proposals: 0 })
+    const update = vi.spyOn(api, 'updateUser').mockResolvedValue({
+      ...junior, role: 'admin', machines_stopped: 0, clusters_stopped: 0, proposals_withdrawn: 0,
+    })
+    mountUsers(owner)
+    await settle()
+    openMenu()
+    fireEvent.click(screen.getByRole('button', { name: 'Сменить роль' }))
+    fireEvent.click(screen.getByRole('radio', { name: /^Админ/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Дальше' }))
+
+    const dialog = within(await screen.findByRole('dialog', { name: 'Назначить админа?' }))
+    const submit = dialog.getByRole('button', { name: 'Назначить' })
+    expect(dialog.getByText(/включённый второй фактор сохранится/)).toBeTruthy()
+    expect(submit).toHaveProperty('disabled', true)
+    expect(update).not.toHaveBeenCalled()
+    fireEvent.change(dialog.getByLabelText(/Новый пароль/, { selector: 'input' }), {
+      target: { value: 'new-fixture-password' },
+    })
+    fireEvent.click(submit)
+    await settle()
+    expect(update).toHaveBeenCalledWith(2, { role: 'admin', new_password: 'new-fixture-password' })
+  })
+
+  it.each([false, true])('при понижении админа предупреждает о последствиях (%s — сбой проверки)', async (failed) => {
+    const admin = person(2, 'lead', 'admin')
+    vi.spyOn(api, 'listUsers').mockResolvedValue([admin])
+    const preview = vi.spyOn(api, 'userDependents')
+    if (failed) preview.mockRejectedValue(new Error('offline'))
+    else preview.mockResolvedValue({ machines: 2, clusters: 1, proposals: 0 })
+    const update = vi.spyOn(api, 'updateUser').mockResolvedValue({
+      ...admin, role: 'maintainer', machines_stopped: 2, clusters_stopped: 1, proposals_withdrawn: 0,
+    })
+    mountUsers(owner)
+    await settle()
+    openMenu()
+    fireEvent.click(screen.getByRole('button', { name: 'Сменить роль' }))
+    fireEvent.click(screen.getByRole('radio', { name: /^Ответственный/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }))
+
+    const dialog = within(await screen.findByRole('alertdialog'))
+    expect(preview).toHaveBeenCalledWith(2, 'maintainer')
+    expect(dialog.getByText(failed ? /Не удалось проверить/ : /серверов 2, кластеров 1/)).toBeTruthy()
+    expect(update).not.toHaveBeenCalled()
+    fireEvent.click(dialog.getByRole('button', { name: 'Сменить' }))
+    await settle()
+    expect(update).toHaveBeenCalledWith(2, { role: 'maintainer' })
+  })
+
+  it('не предлагает включить учётку, отключённую старшей ролью', async () => {
+    const admin = toAuth({ ...owner, username: 'admin', role: 'admin' })
+    vi.spyOn(api, 'listUsers').mockResolvedValue([
+      { ...person(3, 'member', 'maintainer'), disabled: true, can_enable: false },
+    ])
+    mountUsers(admin)
+    await settle()
+    openMenu()
+    expect(screen.getByRole('button', { name: 'Включить' })).toHaveProperty('disabled', true)
+    expect(screen.getByRole('button', { name: 'Сменить роль' })).toHaveProperty('disabled', false)
   })
 })
 

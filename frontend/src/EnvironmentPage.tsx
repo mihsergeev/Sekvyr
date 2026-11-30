@@ -1379,8 +1379,11 @@ export function EnvironmentPage({
               {t('Закрыть')}
             </button>
           </div>
+          <div className="miss-row muted small">
+            {t('Владелец и админы имеют доступ к окружению по роли.')}
+          </div>
           {who.length === 0 && (
-            <div className="miss-row muted small">{t('Только владелец панели')}</div>
+            <div className="miss-row muted small">{t('Выданных политик нет.')}</div>
           )}
           {who.map((row, index) => (
             <div key={`${row.kind}:${row.subject}:${index}`} className="miss-row">

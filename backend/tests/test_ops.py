@@ -504,6 +504,32 @@ async def test_alerts_masked_and_kept(client: httpx.AsyncClient, owner_headers):
     assert off.json()["enabled"] is False
 
 
+async def test_deployment_alert_settings_are_read_only(client, owner_headers, monkeypatch):
+    from app import settings_store
+
+    settings = get_settings()
+    engine, factory = create_engine_and_factory(settings.db_url)
+    try:
+        async with factory() as session:
+            await settings_store.put(session, "alert_telegram_api", "https://legacy-mirror.example")
+            await settings_store.put(session, alerts.AUDIT_WEBHOOK, "https://legacy-audit.example")
+            await session.commit()
+    finally:
+        await engine.dispose()
+    monkeypatch.setattr(settings, "alert_telegram_api", "https://mirror.example/prefix")
+    monkeypatch.setattr(settings, "audit_webhook", "https://audit.example?key=masked-fixture")
+    shown = await client.get("/api/ops/alerts", headers=owner_headers)
+    assert shown.json()["telegram_api"] == "https://mirror.example/•••"
+    assert shown.json()["audit_webhook"] == "https://audit.example/•••"
+    assert set(shown.json()["from_env"]) == {"telegram_api", "audit_webhook"}
+    for field in ("telegram_api", "audit_webhook"):
+        result = await client.put("/api/ops/alerts", headers=owner_headers, json={field: "-"})
+        assert result.status_code == 400
+    saved = await client.put("/api/ops/alerts", headers=owner_headers, json={"telegram_chat": "1234"})
+    assert saved.status_code == 200
+    assert saved.json()["telegram_chat"] == "1234"
+
+
 async def test_webhook_must_be_https_and_external(client: httpx.AsyncClient, owner_headers):
     for bad in (
         "http://example.com/hook",
@@ -538,21 +564,36 @@ async def test_test_button_needs_configured_channel(client: httpx.AsyncClient, o
 # --- копия журнала наружу --------------------------------------------------
 
 
-async def test_audit_ship_batches_and_moves_cursor(client: httpx.AsyncClient, owner_headers):
-    from app import audit_ship, settings_store
+async def test_audit_ship_batches_and_moves_cursor(client: httpx.AsyncClient, owner_headers, monkeypatch):
+    from app import audit_ship, settings_store, urlguard
 
-    engine, factory = create_engine_and_factory(get_settings().db_url)
-    async with factory() as session:
-        rows = await audit_ship.pending(session, 0)
-        assert rows, "в журнале уже должен быть хотя бы вход владельца"
-        entry = audit_ship._entry(rows[0])
-        # Наружу уезжают хеши: без них приемник не сможет доказать, что копия
-        # соответствует цепочке.
-        assert entry["chain"] and entry["prev_chain"] is not None
-        await settings_store.put(session, audit_ship.CURSOR, str(rows[-1].id))
-        await session.commit()
-        assert await audit_ship.pending(session, rows[-1].id) == []
-    await engine.dispose()
+    first = get_settings().model_copy(update={"audit_webhook": "https://audit-one.example/path"})
+    second = get_settings().model_copy(update={"audit_webhook": "https://audit-two.example/path"})
+    deliveries = []
+
+    async def post(url, body, *, timeout, trusted):
+        assert trusted
+        deliveries.append((url, body))
+        return httpx.Response(200, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(urlguard, "post_webhook", post)
+    engine, factory = create_engine_and_factory(first.db_url)
+    try:
+        async with factory() as session:
+            rows = await audit_ship.pending(session, 0)
+            assert rows
+            await settings_store.put(session, "audit_shipped_id", str(rows[-1].id))
+            await session.commit()
+        assert await audit_ship.ship_once(factory, first) == len(rows)
+        assert await audit_ship.ship_once(factory, second) == len(rows)
+        assert await audit_ship.ship_once(factory, first) == 0
+        assert await audit_ship.ship_once(factory, second) == 0
+        for (url, body), settings in zip(deliveries, (first, second), strict=True):
+            assert url == settings.audit_webhook
+            assert body["entries"][0]["chain"] == rows[0].chain
+            assert body["entries"][0]["prev_chain"] == rows[0].prev_chain
+    finally:
+        await engine.dispose()
 
 
 async def test_audit_ship_is_off_without_receiver(client: httpx.AsyncClient):

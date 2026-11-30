@@ -52,6 +52,7 @@ const EN: Record<string, string> = {
   'Новая учётная запись': 'New account',
   Владелец: 'Owner',
   Админ: 'Admin',
+  'Задано в .env: {fields}': 'Configured in .env: {fields}',
   Ответственный: 'Maintainer',
   Разработчик: 'Developer',
   Наблюдатель: 'Viewer',
@@ -587,8 +588,15 @@ const EN: Record<string, string> = {
     'sign-in stops immediately, the name stays in the audit log',
   'Прежние сессии этой учётки закроются, а событие попадёт в журнал.':
     'Existing sessions of this account will end, and the event goes into the audit log.',
-  'Перестанут получать значения: серверов {m}, кластеров {c}. Вернуть их можно, забрав на себя на странице сервера.':
-    'Will stop receiving values: servers {m}, clusters {c}. To bring them back, take them over on the server page.',
+  'Перестанут получать значения: серверов {m}, кластеров {c}.':
+    'Will stop receiving values: servers {m}, clusters {c}.',
+  'Не удалось проверить, какие серверы, кластеры и ожидающие правки затронет действие.':
+    'Could not check which servers, clusters, and pending changes this action will affect.',
+  'Учётную запись отключила роль выше вашей.': 'The account was disabled by a role above yours.',
+  'Назначить админа?': 'Assign the admin role?',
+  Назначить: 'Assign',
+  'Задайте новый пароль для назначения админа. Прежние сессии закроются, а включённый второй фактор сохранится.':
+    'Set a new password to assign the admin role. Existing sessions will end. If two-factor authentication is enabled, it will stay enabled.',
   'Правки, ожидающие подтверждения, будут сняты: {n}.':
     'Changes awaiting approval will be withdrawn: {n}.',
   'Сменить роль?': 'Change the role?',
@@ -848,7 +856,8 @@ const EN: Record<string, string> = {
   'Нет права на запись': 'No write permission',
   'Совпадения значения': 'Matching values',
   'Совпадений нет': 'No matches',
-  'Только владелец панели': 'Panel owner only',
+  'Владелец и админы имеют доступ к окружению по роли.': 'The owner and admins can access the environment through their role.',
+  'Выданных политик нет.': 'No access policies have been assigned.',
   'Событий нет': 'No events',
   'Без чтений за год': 'Not read for a year',
   'Все ключи читались за последний год': 'Every key was read within the last year',

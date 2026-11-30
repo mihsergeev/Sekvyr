@@ -80,7 +80,7 @@ export function AboutModal({
           </a>
         </div>
 
-        {/* Свой логотип меняет только владелец панели: это вид панели для всех. */}
+        {/* Оформление общее для всех пользователей панели. */}
         {auth.hasFullAccess && branding && <BrandingSection branding={branding} onChanged={onBranding} />}
         {auth.hasFullAccess && (brandingStatus === 'error' ? (
           <div>

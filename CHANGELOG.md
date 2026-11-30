@@ -4,6 +4,33 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [1.1.3] - 2026-11-30
+
+### Security
+
+- Serialize Administrator writes with role revocation. Require a new password
+  when promoting an existing account to Admin, retain enabled two-factor
+  authentication, and revoke prior sessions.
+- Limit emergency owner password recovery to the owner account and apply
+  concurrent recovery requests only once.
+- Protect alert settings managed on the server. Validate webhook destinations
+  at delivery, keep integration credentials out of errors, and track audit
+  delivery separately for each receiver.
+
+### Fixed
+
+- Show which servers and Kubernetes clusters will lose secret access after a
+  role change or account disablement, including E2E2 readers.
+- Keep navigation and account actions consistent with the user's current
+  privileges.
+
+### Upgrade notes
+
+- Move any Telegram Bot API mirror saved in the panel to
+  `SEKVYR_ALERT_TELEGRAM_API` in the server environment.
+- Retained audit records may be delivered once more as each receiver gets its
+  own cursor.
+
 ## [1.1.2] - 2026-11-30
 
 ### Added

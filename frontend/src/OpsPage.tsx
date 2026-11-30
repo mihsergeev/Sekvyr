@@ -9,7 +9,7 @@ import {
   type AlertsConfig,
   type BackupState,
 } from './api'
-import { useDialogs } from './Dialogs'
+import { useDialogs, type DialogField } from './Dialogs'
 import { ErrorNote } from './Notes'
 import { useI18n } from './i18n'
 import { serverText } from './serverText'
@@ -63,49 +63,45 @@ export function OpsPage() {
     }
   }
 
+  const alertFields: DialogField[] = [
+    {
+      name: 'telegram_token',
+      label: t('Токен бота Telegram'),
+      type: 'password',
+      placeholder: alerts?.telegram_token || t('не задан'),
+      optional: true,
+    },
+    {
+      name: 'telegram_chat',
+      label: t('Чат или канал'),
+      value: alerts?.telegram_chat ?? '',
+      placeholder: '-1001234567890',
+      optional: true,
+    },
+    {
+      name: 'webhook',
+      label: t('Вебхук'),
+      placeholder: alerts?.webhook || 'https://…',
+      hint: t('только https и только внешний адрес'),
+      optional: true,
+    },
+    {
+      name: 'audit_webhook',
+      label: t('Приёмник журнала'),
+      placeholder: alerts?.audit_webhook || 'https://…',
+      hint: t('копия записей журнала уезжает туда пачками — её не срезать вместе с базой'),
+      optional: true,
+    },
+  ]
+  const editableAlertFields = alertFields.filter(({ name }) => !alerts?.from_env.includes(name))
+
   const editAlerts = () =>
     run(async () => {
       const answer = await ask({
         title: t('Оповещения'),
         text: t('Пустое поле оставит прежнее значение, «-» выключит канал.'),
         submit: t('Сохранить'),
-        fields: [
-          {
-            name: 'telegram_token',
-            label: t('Токен бота Telegram'),
-            type: 'password',
-            placeholder: alerts?.telegram_token || t('не задан'),
-            optional: true,
-          },
-          {
-            name: 'telegram_chat',
-            label: t('Чат или канал'),
-            value: alerts?.telegram_chat ?? '',
-            placeholder: '-1001234567890',
-            optional: true,
-          },
-          {
-            name: 'telegram_api',
-            label: t('Зеркало Bot API'),
-            value: alerts?.telegram_api ?? '',
-            hint: t('для сетей, где api.telegram.org недоступен'),
-            optional: true,
-          },
-          {
-            name: 'webhook',
-            label: t('Вебхук'),
-            placeholder: alerts?.webhook || 'https://…',
-            hint: t('только https и только внешний адрес'),
-            optional: true,
-          },
-          {
-            name: 'audit_webhook',
-            label: t('Приёмник журнала'),
-            placeholder: alerts?.audit_webhook || 'https://…',
-            hint: t('копия записей журнала уезжает туда пачками — её не срезать вместе с базой'),
-            optional: true,
-          },
-        ],
+        fields: editableAlertFields,
       })
       if (!answer) return
       await saveAlerts(answer)
@@ -263,7 +259,7 @@ export function OpsPage() {
           <button className="ghost small-btn" onClick={check} disabled={busy || !alerts?.enabled}>
             {t('Проверить')}
           </button>
-          <button className="small-btn" onClick={editAlerts} disabled={busy}>
+          <button className="small-btn" onClick={editAlerts} disabled={busy || !alerts || !editableAlertFields.length}>
             {t('Настроить')}
           </button>
         </div>
@@ -278,6 +274,13 @@ export function OpsPage() {
             </span>
           ) : (
             <span className="muted small">{t('не настроен')}</span>
+          )}
+
+          {alerts?.telegram_api && (
+            <>
+              <span className="muted small">{t('Зеркало Bot API')}</span>
+              <span className="mono small">{alerts.telegram_api}</span>
+            </>
           )}
 
           <span className="muted small">{t('Вебхук')}</span>
@@ -300,7 +303,7 @@ export function OpsPage() {
 
         {alerts?.from_env.length ? (
           <p className="muted small">
-            {t('Задано в .env и потому не стирается отсюда: {fields}', {
+            {t('Задано в .env: {fields}', {
               fields: alerts.from_env.join(', '),
             })}
           </p>

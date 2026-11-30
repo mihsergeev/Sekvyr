@@ -16,14 +16,14 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, HTTPException, Request, status
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select
 
 from app import access, alerts, audit, machines, roles, secrets_store
 from app.audit import to_utc
 from app.db import bump_token_version
-from app.deps import MaintainerUser, PanelAdminUser, SessionDep, peer_ip
-from app.models import SecretVersion, User
-from app.security import MIN_PASSWORD_LEN, hash_password_async
+from app.deps import MaintainerUser, PanelAdminUser, SessionDep, lock_user, peer_ip
+from app.models import MachineIdentity, SecretVersion, User
+from app.security import MIN_PASSWORD_LEN, hash_password_async, verify_password_async
 
 router = APIRouter(prefix="/users", tags=["users"])
 
@@ -37,6 +37,8 @@ class UserOut(BaseModel):
     totp_enabled: bool
     # Откуда пускать: адреса и подсети через пробел. Пусто - откуда угодно.
     allow_ips: str = ""
+    # Отдельный результат проверки сохранённого уровня отключения.
+    can_enable: bool | None = None
     created_at: str
 
 
@@ -71,13 +73,14 @@ class UserPatch(BaseModel):
     role: str | None = None
     disabled: bool | None = None
     allow_ips: str | None = Field(default=None, max_length=500)
+    new_password: str | None = Field(default=None, min_length=MIN_PASSWORD_LEN, max_length=256)
 
 
 class PasswordReset(BaseModel):
     new_password: str = Field(min_length=MIN_PASSWORD_LEN, max_length=256)
 
 
-def _out(u: User) -> UserOut:
+def _out(u: User, actor: User | None = None) -> UserOut:
     return UserOut(
         id=u.id,
         username=u.username,
@@ -86,6 +89,7 @@ def _out(u: User) -> UserOut:
         disabled=u.disabled,
         totp_enabled=u.totp_enabled,
         allow_ips=u.allow_ips,
+        can_enable=_may_enable(actor, u) if actor is not None and u.disabled else None,
         created_at=to_utc(u.created_at).isoformat() if u.created_at else "",
     )
 
@@ -145,13 +149,7 @@ async def _require_cover(session: SessionDep, actor: User, target: User) -> None
 
 
 async def _fetch(session: SessionDep, user_id: int, *, lock: bool = False) -> User:
-    if lock and session.get_bind().dialect.name == "sqlite":
-        # SQLite не знает FOR UPDATE: занимаем запись до проверки роли.
-        await session.execute(
-            update(User).where(User.id == user_id).values(token_version=User.token_version)
-            .execution_options(synchronize_session=False)
-        )
-    target = await session.get(User, user_id, with_for_update=lock, populate_existing=lock)
+    target = await lock_user(session, user_id) if lock else await session.get(User, user_id)
     if target is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Учётная запись не найдена")
     return target
@@ -197,20 +195,25 @@ def _require_may_enable(actor: User, target: User) -> None:
     владелец. У отключенных до 1.0.1 уровень не записан, и для них это
     владелец: кто их отключал, уже не узнать, а ошибиться в сторону "можно"
     здесь хуже."""
-    level = target.disabled_by_level
-    if level is None:
-        level = roles.account_level(roles.OWNER)
-    if roles.account_level(actor.role) < level:
+    if not _may_enable(actor, target):
         raise HTTPException(status.HTTP_403_FORBIDDEN, ENABLE_DENIED)
 
 
-def _stops_vouching(target: User, body: "UserPatch") -> bool:
-    """Перестанет ли учетка отвечать за доступ машин после этой правки."""
+def _may_enable(actor: User, target: User) -> bool:
+    level = target.disabled_by_level
+    if level is None:
+        level = roles.account_level(roles.OWNER)
+    return roles.outranks(actor.role, target.role) and roles.account_level(actor.role) >= level
+
+
+async def _stopping_machines(
+    session: SessionDep, target: User, *, role: str | None, disabled: bool,
+) -> list[MachineIdentity]:
     if not machines.may_vouch(target):
-        return False
-    if body.disabled:
-        return True
-    return body.role is not None and roles.level(body.role) < roles.level(roles.MAINTAINER)
+        return []
+    if not disabled and (role is None or roles.level(role) >= roles.level(target.role)):
+        return []
+    return await machines.resting_on(session, target.username, next_role=None if disabled else role)
 
 
 async def _pending_count(session: SessionDep, username: str) -> int:
@@ -224,7 +227,7 @@ async def _pending_count(session: SessionDep, username: str) -> int:
     )
 
 
-def _stopped(rows: list) -> tuple[int, int]:
+def _stopped(rows: list[MachineIdentity]) -> tuple[int, int]:
     """Серверы и кластеры среди машин: поды одного кластера - один кластер."""
     servers = sum(1 for m in rows if m.cluster_id is None)
     clusters = len({m.cluster_id for m in rows if m.cluster_id is not None})
@@ -232,12 +235,17 @@ def _stopped(rows: list) -> tuple[int, int]:
 
 
 @router.get("/{user_id}/dependents", response_model=DependentsOut)
-async def dependents(user_id: int, user: MaintainerUser, session: SessionDep) -> DependentsOut:
-    """Что держится на учетке: серверы и кластеры, которые встанут без нее, и
-    ее правки, ожидающие подтверждения."""
+async def dependents(
+    user_id: int, user: MaintainerUser, session: SessionDep, role: str | None = None,
+) -> DependentsOut:
+    """Последствия отключения или смены роли, если передана целевая роль."""
     target = await _fetch(session, user_id)
     _require_outranks(user, target)
-    servers, clusters = _stopped(await machines.resting_on(session, target.username))
+    if role is not None:
+        _require_grantable(user, role)
+    servers, clusters = _stopped(
+        await _stopping_machines(session, target, role=role, disabled=role is None)
+    )
     return DependentsOut(
         machines=servers,
         clusters=clusters,
@@ -246,9 +254,9 @@ async def dependents(user_id: int, user: MaintainerUser, session: SessionDep) ->
 
 
 @router.get("", response_model=list[UserOut])
-async def list_users(_: MaintainerUser, session: SessionDep) -> list[UserOut]:
+async def list_users(user: MaintainerUser, session: SessionDep) -> list[UserOut]:
     rows = await session.scalars(select(User).order_by(User.username))
-    return [_out(u) for u in rows]
+    return [_out(u, user) for u in rows]
 
 
 @router.post("", response_model=UserOut, status_code=status.HTTP_201_CREATED)
@@ -287,18 +295,24 @@ async def update_user(
     user = await _lock_actor(session, user, request)
     target = await _fetch(session, user_id, lock=True)
     _require_outranks(user, target)
-    # Что встанет без этой учетки, считается до правки: после нее учетка уже
-    # не держит ничего, и сравнивать не с чем.
-    stopping = (
-        await machines.resting_on(session, target.username)
-        if _stops_vouching(target, body)
-        else []
-    )
+    changing_role = body.role is not None and body.role != target.role
+    if changing_role:
+        _require_grantable(user, body.role)
+    promoting = changing_role and body.role == roles.ADMIN
+    if body.new_password is not None and not promoting:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Новый пароль можно задать только при назначении админа")
+    if promoting:
+        # Раньше пароль младшей учётке мог задать другой сотрудник. Обновляем
+        # его в той же транзакции, что и роль, не отключая настроенный 2FA.
+        password = body.new_password
+        if password is None or await verify_password_async(password, target.password_hash):
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "Для назначения админа нужен новый пароль")
+        target.password_hash = await hash_password_async(password)
 
+    stopping = await _stopping_machines(session, target, role=body.role, disabled=body.disabled is True)
     changes: list[str] = []
     withdraw = ""
-    if body.role is not None and body.role != target.role:
-        _require_grantable(user, body.role)
+    if changing_role:
         if await _last_active_owner(session, target):
             raise HTTPException(
                 status.HTTP_409_CONFLICT, "Это последний владелец панели — роль не менять"
@@ -373,7 +387,7 @@ async def update_user(
     await session.commit()
     servers, clusters = _stopped(stopping)
     return UserChangedOut(
-        **_out(target).model_dump(),
+        **_out(target, user).model_dump(),
         machines_stopped=servers,
         clusters_stopped=clusters,
         proposals_withdrawn=len(withdrawn),

@@ -1,10 +1,12 @@
 """Иерархия ролей: кто кем может распоряжаться."""
 
 import asyncio
+import secrets
 
 import httpx
 import pytest
 
+from app import deps
 from app.api import users
 from tests.conftest import login
 
@@ -303,10 +305,21 @@ async def test_admin_account_hierarchy_and_revocation(client, owner_headers, env
     before = await login(client, "candidate", "member-pass-2026")
     assert (await _create(client, before, "higher", "admin")).status_code == 403
 
-    promoted = await client.patch(f"/api/users/{user_id}", headers=owner_headers, json={"role": "admin"})
+    for incomplete in ({"role": "admin"}, {"role": "admin", "new_password": "member-pass-2026"}):
+        result = await client.patch(f"/api/users/{user_id}", headers=owner_headers, json=incomplete)
+        assert result.status_code == 400
+        assert (await client.get("/api/auth/me", headers=before)).json()["role"] == "maintainer"
+
+    new_password = secrets.token_urlsafe(24)
+    promoted = await client.patch(
+        f"/api/users/{user_id}", headers=owner_headers, json={"role": "admin", "new_password": new_password}
+    )
     assert promoted.status_code == 200
+    assert "new_password" not in promoted.json()
     assert (await client.get("/api/auth/me", headers=before)).status_code == 401
-    admin = await login(client, "candidate", "member-pass-2026")
+    former = await client.post("/api/auth/login", json={"username": "candidate", "password": "member-pass-2026"})
+    assert former.status_code == 401
+    admin = await login(client, "candidate", new_password)
     other = await _create(client, owner_headers, "other-admin", "admin")
     assert other.status_code == 201
     for blocked in ("admin", "owner"):
@@ -327,9 +340,33 @@ async def test_admin_account_hierarchy_and_revocation(client, owner_headers, env
         change = await client.patch(f"/api/users/{member_id}", headers=headers, json={"disabled": disabled})
         assert change.status_code == expected
 
+    accounts = (await client.get("/api/users", headers=admin)).json()
+    assert next(account for account in accounts if account["id"] == member_id)["can_enable"] is False
+
     demoted = await client.patch(f"/api/users/{user_id}", headers=owner_headers, json={"role": "maintainer"})
     assert demoted.status_code == 200
     assert (await client.get("/api/projects", headers=admin)).status_code == 401
-    after = await login(client, "candidate", "member-pass-2026")
+    after = await login(client, "candidate", new_password)
     assert (await client.get("/api/projects", headers=after)).json() == []
     assert (await client.get("/api/policies", headers=after)).status_code == 403
+
+
+async def test_admin_writes_lock_the_actor(client, owner_headers, unsealed, monkeypatch):
+    created = await _create(client, owner_headers, "panel-maintenance", "admin")
+    assert created.status_code == 201
+    headers = await login(client, "panel-maintenance", "member-pass-2026")
+    user_id = created.json()["id"]
+    locked = []
+    original = deps.lock_user
+
+    async def record_lock(session, target_id):
+        current = await original(session, target_id)
+        locked.append((current.id, current.role, session.in_transaction()))
+        return current
+
+    monkeypatch.setattr(deps, "lock_user", record_lock)
+    assert (await client.get("/api/projects", headers=headers)).status_code == 200
+    assert locked == []
+    created = await client.post("/api/projects", headers=headers, json={"slug": "example", "title": "Example"})
+    assert created.status_code == 201
+    assert locked == [(user_id, "admin", True)]

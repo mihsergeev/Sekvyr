@@ -6,9 +6,8 @@
 владелец базы не дотягивается.
 
 Как устроено. Фоновая задача раз в `audit_ship_interval` секунд берет записи
-новее отправленных и шлет их пачкой на вебхук вместе с их хешами. Курсор лежит
-в настройках панели: после перезапуска отправка продолжается с того места, где
-остановилась, а не начинается заново и не теряет хвост.
+новее отправленных и шлет их пачкой на вебхук вместе с их хешами. Свой курсор
+на каждый приёмник позволяет продолжить отправку к нему с последней записи.
 
 Почему пачкой и по таймеру, а не в момент записи: запись в журнал идет внутри
 транзакции действия, и синхронная отправка означала бы, что медленный приемник
@@ -22,20 +21,19 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 
-import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import alerts, settings_store
+from app import alerts, settings_store, urlguard
 from app.audit import to_utc
 from app.config import Settings
 from app.models import AuditLog
 
 log = logging.getLogger("sekvyr.audit_ship")
 
-CURSOR = "audit_shipped_id"
 BATCH = 200
 
 
@@ -60,6 +58,12 @@ async def pending(session: AsyncSession, cursor: int, limit: int = BATCH) -> lis
     return list(rows)
 
 
+def cursor_key(url: str) -> str:
+    # В самом URL могут быть реквизиты. Храним только отпечаток приёмника.
+    digest = hashlib.sha256(url.encode()).hexdigest()[:48]
+    return f"audit_shipped_{digest}"
+
+
 async def ship_once(session_factory, settings: Settings, panel: str = "") -> int:
     """Одна отправка. Возвращает число уехавших записей.
 
@@ -72,18 +76,23 @@ async def ship_once(session_factory, settings: Settings, panel: str = "") -> int
         url = cfg.get("audit_webhook")
         if not url:
             return 0
-        cursor = int(await settings_store.get(session, CURSOR, "0") or 0)
+        key = cursor_key(url)
+        # Старый общий курсор нельзя связать с конкретным получателем. Новый
+        # начинается с нуля, чтобы доверенная копия получила пропущенные записи.
+        cursor = int(await settings_store.get(session, key, "0"))
         rows = await pending(session, cursor)
         if not rows:
             return 0
         body = {"panel": panel, "entries": [_entry(row) for row in rows]}
 
-    async with httpx.AsyncClient(timeout=15) as http:
-        response = await http.post(url, json=body)
-        response.raise_for_status()
+    response = await urlguard.post_webhook(url, body, timeout=15, trusted=url == settings.audit_webhook.strip())
+    response.raise_for_status()
 
     async with session_factory() as session:
-        await settings_store.put(session, CURSOR, str(rows[-1].id))
+        await settings_store.lock(session, key, "0")
+        current = int(await settings_store.get(session, key, "0"))
+        if rows[-1].id > current:
+            await settings_store.put(session, key, str(rows[-1].id))
         await session.commit()
     return len(rows)
 
@@ -107,7 +116,7 @@ async def run(session_factory, settings: Settings) -> None:
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - цикл не должен умирать
-            log.warning("журнал не уехал: %s", exc)
+            log.warning("журнал не уехал: %s", alerts.delivery_error(exc))
             if not complained:
                 complained = True
                 await alerts.notify_later(

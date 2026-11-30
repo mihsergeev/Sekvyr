@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import {
   SESSION_GONE,
@@ -15,7 +15,7 @@ import { AboutModal } from './AboutModal'
 import { AccessPage } from './AccessPage'
 import { AuditPage } from './AuditPage'
 import { MigratePage } from './MigratePage'
-import { AuthProvider, toAuth } from './auth'
+import { AuthProvider, toAuth, type Auth } from './auth'
 import { Hotkeys } from './Hotkeys'
 import { LoginPage } from './LoginPage'
 import { OpsPage } from './OpsPage'
@@ -56,7 +56,9 @@ const IDLE_KEY = 'sekvyr_idle_minutes'
 // сессию у той, в которой работали: токен у них один.
 const ACTIVE_KEY = 'sekvyr_active_at'
 
-const HOTKEYS: Record<string, View['kind']> = {
+type Section = Exclude<View['kind'], 'project' | 'env' | 'server'>
+
+const HOTKEYS: Partial<Record<string, Section>> = {
   p: 'projects',
   з: 'projects',
   v: 'vault',
@@ -89,9 +91,31 @@ const TITLES: Partial<Record<View['kind'], string>> = {
   migrate: 'Перенос',
 }
 
+const PROJECTS_VIEW: View = { kind: 'projects' }
+
+function canOpen(kind: View['kind'], auth: Auth): boolean {
+  switch (kind) {
+    case 'projects':
+    case 'project':
+    case 'env':
+      return true
+    case 'access':
+    case 'ops':
+      return auth.hasFullAccess
+    case 'vault':
+    case 'users':
+    case 'servers':
+    case 'server':
+    case 'audit':
+    case 'migrate':
+      return auth.isManager
+  }
+}
+
 export default function App() {
   const { t, lang, setLang } = useI18n()
   const [user, setUser] = useState<Me | null>(null)
+  const auth = useMemo(() => user && toAuth(user), [user])
   // Оформление нужно уже на экране входа.
   const { branding, brandingStatus, refreshBranding, changeBranding } = useBranding()
   // Открытый вопрос (защита ухода, подтверждение) при выходе по бездействию и
@@ -106,9 +130,11 @@ export default function App() {
   // Состояние страницы живет в адресе: ссылкой на проект или окружение можно
   // поделиться, работают "назад" и "вперед", а обновление страницы не бросает
   // человека на главную.
-  const [view, setViewState] = useState<View>(() =>
+  const [requestedView, setViewState] = useState<View>(() =>
     parseLocation(window.location.pathname, window.location.search),
   )
+  const redirectToProjects = auth !== null && !canOpen(requestedView.kind, auth)
+  const view = redirectToProjects ? PROJECTS_VIEW : requestedView
   const currentView = useRef(view)
   currentView.current = view
   const setView = useCallback((next: View, replace = false) => {
@@ -132,12 +158,15 @@ export default function App() {
     })
   }, [])
 
+  useEffect(() => {
+    if (redirectToProjects) setView(PROJECTS_VIEW, true)
+  }, [redirectToProjects, setView])
 
   // Переход по разделам с клавиатуры: "g" и буква раздела. Двухклавишный
   // прием вместо Ctrl с буквой - потому что все удобные сочетания с Ctrl уже
   // заняты браузером, а перехватывать их у него нечестно.
   useEffect(() => {
-    if (!user) return
+    if (!auth) return
     let waiting = 0
     const onKey = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null
@@ -171,14 +200,14 @@ export default function App() {
       if (!waiting || Date.now() - waiting > 1500) return
       waiting = 0
       const kind = HOTKEYS[event.key.toLowerCase()]
-      if (kind) {
+      if (kind && canOpen(kind, auth)) {
         event.preventDefault()
-        setView({ kind } as View)
+        setView({ kind })
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [user, setView])
+  }, [auth, setView])
 
   const companyName = branding?.company_name
   useEffect(() => {
@@ -433,9 +462,7 @@ export default function App() {
       </div>
     )
   }
-  if (!user) return <LoginPage onLogin={load} branding={branding} />
-
-  const auth = toAuth(user)
+  if (!auth) return <LoginPage onLogin={load} branding={branding} />
 
   const SUB: Partial<Record<View['kind'], View['kind']>> = {
     project: 'projects',
@@ -443,13 +470,13 @@ export default function App() {
     server: 'servers',
   }
 
-  const menuItem = (kind: View['kind'], title: string, shown: boolean) =>
-    shown ? (
+  const menuItem = (kind: Section, title: string) =>
+    canOpen(kind, auth) ? (
       <button
         key={kind}
         className="menu-item"
         onClick={() => {
-          setView({ kind } as View)
+          setView({ kind })
           setMenuOpen(false)
         }}
       >
@@ -457,14 +484,14 @@ export default function App() {
       </button>
     ) : null
 
-  const tab = (kind: View['kind'], title: string, shown: boolean) => {
+  const tab = (kind: Section, title: string) => {
     const letter = Object.entries(HOTKEYS).find(([key, target]) => target === kind && key < 'а')
-    return shown ? (
+    return canOpen(kind, auth) ? (
       <button
         key={kind}
         className={`tab${(SUB[view.kind] ?? view.kind) === kind ? ' tab-active' : ''}`}
         title={letter ? `g ${letter[0]}` : undefined}
-        onClick={() => setView({ kind } as View)}
+        onClick={() => setView({ kind })}
       >
         {title}
       </button>
@@ -487,9 +514,9 @@ export default function App() {
               стоила высоты, а разделов три. На узком экране строка
               прокручивается вбок, а не переносится. */}
           <nav className="tabs" aria-label={t('Разделы')}>
-            {tab('projects', t('Проекты'), true)}
-            {tab('access', t('Доступ'), auth.hasFullAccess)}
-            {tab('servers', t('Серверы'), auth.isManager)}
+            {tab('projects', t('Проекты'))}
+            {tab('access', t('Доступ'))}
+            {tab('servers', t('Серверы'))}
           </nav>
 
           <span className="spacer" />
@@ -543,11 +570,11 @@ export default function App() {
                       панель заперли, журнал - когда разбираются, перенос -
                       однажды. В строке наверху они были оглавлением, а не
                       дорогой. */}
-                  {menuItem('vault', t('Сейф'), auth.isManager)}
-                  {menuItem('users', t('Учётные записи'), auth.isManager)}
-                  {menuItem('audit', t('Журнал'), auth.isManager)}
-                  {menuItem('ops', t('Обслуживание'), auth.hasFullAccess)}
-                  {menuItem('migrate', t('Перенос'), auth.isManager)}
+                  {menuItem('vault', t('Сейф'))}
+                  {menuItem('users', t('Учётные записи'))}
+                  {menuItem('audit', t('Журнал'))}
+                  {menuItem('ops', t('Обслуживание'))}
+                  {menuItem('migrate', t('Перенос'))}
                   <div className="menu-divider" />
                   <button
                     className="menu-item"
@@ -566,7 +593,7 @@ export default function App() {
                     }}
                   >
                     {t('Двухфакторная аутентификация')}
-                    {user.totp_enabled && <span className="tag">{t('вкл')}</span>}
+                    {auth.totp_enabled && <span className="tag">{t('вкл')}</span>}
                   </button>
                   <button
                     className="menu-item"
@@ -669,19 +696,19 @@ export default function App() {
               onOpenServer={(m) => setView({ kind: 'server', name: m.name, id: m.id })}
             />
           )}
-          {view.kind === 'vault' && auth.isManager && (
+          {view.kind === 'vault' && (
             <VaultPage onStatus={onVaultStatus} />
           )}
-          {view.kind === 'access' && auth.hasFullAccess && (
+          {view.kind === 'access' && (
             <AccessPage
               onOpenServer={(m) => setView({ kind: 'server', name: m.name, id: m.id })}
             />
           )}
-          {view.kind === 'users' && auth.isManager && <UsersPage />}
-          {view.kind === 'servers' && auth.isManager && (
+          {view.kind === 'users' && <UsersPage />}
+          {view.kind === 'servers' && (
             <ServersPage onOpen={(m) => setView({ kind: 'server', name: m.name, id: m.id })} />
           )}
-          {view.kind === 'server' && auth.isManager && (
+          {view.kind === 'server' && (
             <ServerPage
               key={view.id ?? view.name}
               name={view.name}
@@ -690,9 +717,9 @@ export default function App() {
               onGo={(next) => setView(next)}
             />
           )}
-          {view.kind === 'audit' && auth.isManager && <AuditPage />}
-          {view.kind === 'ops' && auth.hasFullAccess && <OpsPage />}
-          {view.kind === 'migrate' && auth.isManager && <MigratePage />}
+          {view.kind === 'audit' && <AuditPage />}
+          {view.kind === 'ops' && <OpsPage />}
+          {view.kind === 'migrate' && <MigratePage />}
         </main>
       </div>
 
@@ -705,7 +732,15 @@ export default function App() {
           onBranding={changeBranding}
         />
       )}
-      {hotkeys && <Hotkeys onClose={() => setHotkeys(false)} />}
+      {hotkeys && (
+        <Hotkeys
+          onClose={() => setHotkeys(false)}
+          canNavigate={(key) => {
+            const kind = HOTKEYS[key]
+            return kind !== undefined && canOpen(kind, auth)
+          }}
+        />
+      )}
 
       {palette && (
         <Palette onClose={() => setPalette(false)} onGo={(next) => setView(next)} />
@@ -713,7 +748,7 @@ export default function App() {
 
       {twoFactor && (
         <TwoFactorModal
-          enabled={user.totp_enabled}
+          enabled={auth.totp_enabled}
           onClose={() => setTwoFactor(false)}
           onChanged={() => {
             setTwoFactor(false)

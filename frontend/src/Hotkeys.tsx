@@ -27,9 +27,13 @@ const ROWS: [string, string][] = [
   ['Esc', 'закрыть окно или меню'],
 ]
 
-export function Hotkeys({ onClose }: { onClose: () => void }) {
+export function Hotkeys({ onClose, canNavigate }: {
+  onClose: () => void
+  canNavigate: (key: string) => boolean
+}) {
   const { t } = useI18n()
   useEscape(onClose)
+  const available = ROWS.filter(([keys]) => !keys.startsWith('g ') || canNavigate(keys.slice(2)))
 
   return (
     <div className="modal-backdrop">
@@ -39,7 +43,7 @@ export function Hotkeys({ onClose }: { onClose: () => void }) {
           {t('Работают, пока курсор не стоит в поле ввода. Буквы можно набирать в любой раскладке.')}
         </p>
         <div className="ops-facts">
-          {ROWS.map(([keys, what]) => (
+          {available.map(([keys, what]) => (
             <Fragment key={keys}>
               <span className="mono small">{keys}</span>
               <span className="muted small">{t(what)}</span>

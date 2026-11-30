@@ -14,15 +14,19 @@ from __future__ import annotations
 
 import ipaddress
 import secrets
+from collections.abc import Iterable
 from datetime import datetime, timedelta, timezone
 
 import jwt
-from sqlalchemy import select
+from sqlalchemy import Select, and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import access, roles
+from app import access, e2e2, roles
 from app.access import Scope
-from app.models import Cluster, MachineIdentity, Policy, User
+from app.models import (
+    Cluster, E2E2EpochReaderGrant, E2E2ReaderGrant, E2E2View, Environment,
+    MachineIdentity, Policy, User,
+)
 
 # Машине доступны только эти действия. Список короткий и намеренно жесткий:
 # `write`, `delete`, `rotate` и `approve` не выдаются в принципе, даже если
@@ -34,6 +38,9 @@ MACHINE_ACTIONS = (access.LIST, access.READ)
 TOKEN_TTL_MINUTES = 15
 
 _PREFIX = "machine:"
+
+People = dict[str, tuple[User | None, list[Policy]]]
+ReaderGrant = tuple[int, int, str, str]
 
 
 def new_credentials() -> tuple[str, str]:
@@ -116,13 +123,19 @@ async def policies_for(session: AsyncSession, machine: MachineIdentity) -> list[
     return list(rows)
 
 
-def may_vouch(user: User | None, without: str = "") -> bool:
+async def _person(session: AsyncSession, username: str, people: People) -> tuple[User | None, list[Policy]]:
+    if username not in people:
+        user = await session.scalar(select(User).where(User.username == username))
+        people[username] = (user, await access.policies_for(session, user) if user else [])
+    return people[username]
+
+
+def may_vouch(user: User | None) -> bool:
     """Может ли человек отвечать за доступ машины: учетка есть, не отключена и
     роль не ниже ответственного. Те же условия, что у токена подключения
     (api/machine.py, _creator_still_may): заводят машины и выдают им права
-    ответственный и выше. without - имя, которое считать уже отключенным
-    (сколько машин встанет, если отключить этого человека)."""
-    if user is None or user.disabled or (without and user.username == without):
+    ответственный и выше."""
+    if user is None or user.disabled:
         return False
     return roles.level(user.role) >= roles.level(roles.MAINTAINER)
 
@@ -155,8 +168,7 @@ async def effective_policies(
     session: AsyncSession,
     machine: MachineIdentity,
     *,
-    without: str = "",
-    people: dict | None = None,
+    people: People | None = None,
 ) -> list[Policy]:
     """Политики машины, которые действуют сейчас.
 
@@ -171,15 +183,27 @@ async def effective_policies(
     people - общий на один запрос словарь учеток с их политиками: список
     серверов спрашивает об одних и тех же людях для каждой машины.
     """
-    cache = people if people is not None else {}
+    return await _effective_policies(
+        session, machine, await policies_for(session, machine),
+        people if people is not None else {}, datetime.now(timezone.utc),
+    )
+
+
+async def _effective_policies(
+    session: AsyncSession,
+    machine: MachineIdentity,
+    policies: list[Policy],
+    people: People,
+    now: datetime,
+    projected_user: User | None = None,
+) -> list[Policy]:
 
     async def person(name: str) -> tuple[User | None, list[Policy]]:
-        if name not in cache:
-            user = await session.scalar(select(User).where(User.username == name))
-            cache[name] = (user, await access.policies_for(session, user) if user else [])
-        return cache[name]
+        user, user_policies = await _person(session, name, people)
+        if projected_user is not None and name == projected_user.username:
+            user = projected_user
+        return user, user_policies
 
-    policies = await policies_for(session, machine)
     denies = [p for p in policies if p.effect != "allow"]
     keepers = [machine.created_by]
     if machine.cluster_id is not None:
@@ -187,52 +211,174 @@ async def effective_policies(
         keepers.append(cluster.created_by if cluster else "")
     for name in keepers:
         user, _ = await person(name)
-        if not may_vouch(user, without):
+        if not may_vouch(user):
             return denies
-    now = datetime.now(timezone.utc)
     out = list(denies)
     for policy in policies:
         if policy.effect != "allow":
             continue
         user, user_policies = await person(policy.created_by)
-        if may_vouch(user, without) and _reads_all(user, user_policies, policy, denies, now):
+        if may_vouch(user) and _reads_all(user, user_policies, policy, denies, now):
             out.append(policy)
     return out
 
 
-async def resting_on(session: AsyncSession, username: str) -> list[MachineIdentity]:
-    """Живые машины, которые потеряют хоть одно окружение, если этот человек
-    больше не сможет выдавать доступ (его отключат или понизят): он их завел,
-    завел их кластер или выдал им права. По этому списку отключение учетки
-    говорит, сколько серверов и кластеров перестанут получать значения."""
+async def _active_readers(
+    session: AsyncSession, affected: Select[tuple[int]]
+) -> dict[int, list[ReaderGrant]]:
+    """Действующие по эпохам назначения E2E2; новая запись имеет приоритет."""
+    epoch = E2E2EpochReaderGrant
+    legacy = E2E2ReaderGrant
+    current_epoch = and_(
+        epoch.view_id == E2E2View.id,
+        epoch.read_key_epoch == E2E2View.read_key_epoch,
+        epoch.publisher_policy_epoch == E2E2View.publisher_policy_epoch,
+    )
+    epoch_readers = (
+        select(
+            epoch.machine_id, E2E2View.project_id, E2E2View.environment_id,
+            epoch.created_by, epoch.recipient_fingerprint,
+        )
+        .join(E2E2View, current_epoch)
+        .where(epoch.machine_id.in_(affected))
+    )
+    legacy_readers = (
+        select(
+            legacy.machine_id, E2E2View.project_id, E2E2View.environment_id,
+            legacy.created_by, legacy.recipient_fingerprint,
+        )
+        .join(E2E2View, legacy.view_id == E2E2View.id)
+        .where(
+            legacy.machine_id.in_(affected),
+            legacy.read_key_epoch == E2E2View.read_key_epoch,
+            legacy.publisher_policy_epoch == E2E2View.publisher_policy_epoch,
+            ~select(epoch.machine_id)
+            .where(current_epoch, epoch.machine_id == legacy.machine_id)
+            .exists(),
+        )
+    )
+    by_machine: dict[int, list[ReaderGrant]] = {}
+    for machine_id, project_id, env_id, creator, fingerprint in await session.execute(
+        epoch_readers.union_all(legacy_readers)
+    ):
+        by_machine.setdefault(machine_id, []).append((project_id, env_id, creator, fingerprint))
+    return by_machine
+
+
+def _ordinary_access_lost(
+    before: list[Policy], after: list[Policy], environments: Iterable[tuple[int, int]], now: datetime
+) -> bool:
+    after_ids = {policy.id for policy in after}
+    removed = [
+        policy for policy in before
+        if policy.effect == "allow" and policy.id not in after_ids and access.alive(policy, now)
+    ]
+    if not removed:
+        return False
+    # Сравниваем права на папки, чтобы два одинаковых разрешения не давали
+    # предупреждение, если после смены роли остается одно из них.
+    paths = access.interesting_paths(before + after, [])
+    for project_id, env_id in environments:
+        if not any(
+            p.project_id in (None, project_id) and p.environment_id in (None, env_id)
+            for p in removed
+        ):
+            continue
+        for path in paths:
+            scope = Scope(project_id=project_id, environment_id=env_id, path=path)
+            if any(
+                decide(before, action, scope, now) and not decide(after, action, scope, now)
+                for action in MACHINE_ACTIONS
+            ):
+                return True
+    return False
+
+
+async def _e2e2_access_lost(
+    session: AsyncSession,
+    machine: MachineIdentity,
+    readers: list[ReaderGrant],
+    before: list[Policy],
+    after: list[Policy],
+    projected: User,
+    people: People,
+    now: datetime,
+) -> bool:
+    if not readers:
+        return False
+    try:
+        node = e2e2.node_fingerprint(machine.public_key)
+    except e2e2.Rejected:
+        return False
+    for project_id, env_id, creator, fingerprint in readers:
+        if node != fingerprint:
+            continue
+        grantor, user_policies = await _person(session, creator, people)
+
+        def eligible(policies: list[Policy], user: User | None) -> bool:
+            if user is None or not may_vouch(user):
+                return False
+            return reads_whole(policies, project_id, env_id, now) and access.covers_whole_with_policies(
+                user_policies, user, access.READ, project_id, env_id, [], now,
+            )
+
+        if eligible(before, grantor) and not eligible(
+            after, projected if creator == projected.username else grantor
+        ):
+            return True
+    return False
+
+
+async def resting_on(
+    session: AsyncSession, username: str, *, next_role: str | None = None
+) -> list[MachineIdentity]:
+    """Машины, которые потеряют доступ после смены роли или отключения человека."""
+    target = await session.scalar(select(User).where(User.username == username))
+    if target is None or not may_vouch(target) or target.role == next_role:
+        return []
+    projected = User(
+        username=username, role=target.role if next_role is None else next_role,
+        disabled=next_role is None, totp_enabled=target.totp_enabled,
+    )
     granted = select(Policy.subject_id).where(
         Policy.subject_type == "machine", Policy.created_by == username
     )
     clusters = select(Cluster.id).where(Cluster.created_by == username)
-    rows = await session.scalars(
-        select(MachineIdentity)
-        .where(
-            (MachineIdentity.created_by == username)
-            | MachineIdentity.id.in_(granted)
-            | MachineIdentity.cluster_id.in_(clusters)
-        )
-        .order_by(MachineIdentity.id)
+    wrapped = select(E2E2ReaderGrant.machine_id).where(E2E2ReaderGrant.created_by == username)
+    epoch_wrapped = select(E2E2EpochReaderGrant.machine_id).where(
+        E2E2EpochReaderGrant.created_by == username
     )
-    people: dict = {}
+    affected = select(MachineIdentity.id).where(
+        (MachineIdentity.created_by == username)
+        | MachineIdentity.id.in_(granted)
+        | MachineIdentity.cluster_id.in_(clusters)
+        | MachineIdentity.id.in_(wrapped)
+        | MachineIdentity.id.in_(epoch_wrapped)
+    )
     now = datetime.now(timezone.utc)
-    out: list[MachineIdentity] = []
-    for machine in rows:
-        if not alive(machine):
-            continue
-
-        def working(policies: list[Policy]) -> set[int]:
-            return {p.id for p in policies if p.effect == "allow" and access.alive(p, now)}
-
-        before = working(await effective_policies(session, machine, people=people))
-        after = working(
-            await effective_policies(session, machine, without=username, people=people)
+    rows = await session.scalars(
+        select(MachineIdentity).where(MachineIdentity.id.in_(affected)).order_by(MachineIdentity.id)
+    )
+    live = [machine for machine in rows if alive(machine, now)]
+    if not live:
+        return []
+    environments = (await session.execute(
+        select(Environment.project_id, Environment.id).where(
+            ~select(E2E2View.id).where(E2E2View.environment_id == Environment.id).exists(),
         )
-        if before - after:
+    )).all()
+    readers = await _active_readers(session, affected)
+    people: People = {username: (target, await access.policies_for(session, target))}
+    out: list[MachineIdentity] = []
+    for machine in live:
+        policies = await policies_for(session, machine)
+        before = await _effective_policies(session, machine, policies, people, now)
+        after = await _effective_policies(
+            session, machine, policies, people, now, projected_user=projected,
+        )
+        if _ordinary_access_lost(before, after, environments, now) or await _e2e2_access_lost(
+            session, machine, readers.get(machine.id, []), before, after, projected, people, now
+        ):
             out.append(machine)
     return out
 
@@ -245,6 +391,16 @@ def decide(policies: list[Policy], action: str, scope: Scope, now: datetime) -> 
     if any(p.effect == "deny" for p in matched):
         return False
     return any(p.effect == "allow" for p in matched)
+
+
+def reads_whole(
+    policies: list[Policy], project_id: int, env_id: int, now: datetime
+) -> bool:
+    """Читает ли машина все пути окружения, как требуется для цельного E2E2."""
+    return all(
+        decide(policies, access.READ, Scope(project_id, env_id, path), now)
+        for path in access.interesting_paths(policies, [])
+    )
 
 
 async def allowed(

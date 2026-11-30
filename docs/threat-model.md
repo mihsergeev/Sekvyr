@@ -63,13 +63,14 @@ and write by a person goes into a hash-chained audit log; machines, which ask
 every minute, are logged on a new set of values, a new address and once a day. A role can only be granted below
 your own, and the last owner cannot be demoted. A viewer only sees keys and
 reads values, even if a write permission reaches them through a group. Accounts
-are created and changed by a maintainer or above.
+are created and changed by a maintainer or above. Owners and admins have full
+panel access. Only the owner can grant or revoke the admin role.
 
 A departing employee does not keep access through their servers: a machine
-grant works while whoever gave it could still give it now, and a machine set up
-by a disabled or demoted person gets neither a token nor values. The same holds
-for a cluster they set up. On disabling, the panel says how many servers and
-clusters will stop, and the owner takes them over. Changes the person proposed
+grant works while the person who gave it can still grant it. Machines and
+clusters depend on their creators retaining at least the maintainer role and
+an active account. Before disabling or changing a role, the panel reports how
+many servers and clusters will lose access. Changes the person proposed
 and never saw approved are withdrawn when they are disabled or their role
 changes, and only a role at or above the project threshold can approve, so a
 reset of someone else's password does not let anyone approve their own change.
@@ -145,11 +146,17 @@ deliberate trade: a panel that came up sealed cannot decrypt its own token, and
 that is exactly when it has to speak. A bot token is the right to write into one
 chat, not a key to the secrets.
 
-Addresses the panel calls itself (webhooks, the Bot API mirror) are validated on
-save: `https` only, public addresses only. Otherwise configuring alerts becomes
-an SSRF into the perimeter. The residual risk is DNS rebinding - a name that
-resolves to a public address on save and to an internal one later. Addresses set
-in `.env` are not validated: they come from whoever already runs the server.
+Webhooks configured through the UI require HTTPS and public IP addresses. The
+panel validates the destination at save time and connects only to an IP it
+validated just before delivery. TLS verifies the original hostname. Alert
+settings from `.env` take precedence and are managed on the server.
+
+The bot token goes to the Telegram API or the mirror defined by
+`SEKVYR_ALERT_TELEGRAM_API`. If the mirror was previously set in the UI, move its
+address to that server setting when upgrading. A `SEKVYR_AUDIT_WEBHOOK` receiver
+is also managed on the server. Each receiver has its own cursor. Upgrading from
+the old shared cursor replays retained records. Receivers can deduplicate by
+entry ID.
 
 ## Migration from another vault
 
@@ -160,9 +167,9 @@ run a migration is the right to make the panel send a request anywhere inside
 the network and see the response code. Not more than that: loopback (inside the
 container it is the panel itself), link-local with cloud metadata and other
 cloud service addresses are refused, and the body of a foreign response never
-comes back, only what Vault or Infisical put into their own error fields. DNS
-rebinding gets around the address check the same way as for webhooks, and then
-yields nothing but the response code.
+comes back, only what Vault or Infisical put into their own error fields.
+Migration sources still have a risk of DNS changes between address validation
+and the request.
 
 The limit: migration, the list of Infisical projects included, is available to
 maintainers and above, and only into an environment where they have the `write`
@@ -171,16 +178,14 @@ stored, and values never reach the audit log.
 
 ## The emergency archive
 
-The most dangerous place in the system: every value in one file under one
-password. Hence it is built by the owner only, with a password and, if the
-owner has it on, the second factor, and the event goes into the audit log and
-the alerts. Building it cannot
-be hidden - if it was not planned, someone will know.
+The archive holds every value in a single password-protected file. Owners and
+admins build it using their own password and a second-factor code when enabled.
+Every build is recorded in the audit log and sent to the alert channels.
 
 ## Custom logo
 
-**What stops it.** Only the panel owner can change the logo, and every change
-goes to the audit log. The file type is detected from the content, not the
+**What stops it.** Owners and admins can change the logo, and every change goes
+to the audit log. The file type is detected from the content, not the
 name. An SVG with scripts, event handlers or external references is rejected on
 upload. The image is served with a policy that forbids loading anything and in a
 sandbox: opened directly by its address, it gets no access to the panel.

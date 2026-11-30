@@ -6,7 +6,9 @@ import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as api from './api'
 import { AccessPage } from './AccessPage'
+import { AuthProvider, toAuth } from './auth'
 import { DialogProvider } from './Dialogs'
+import { EnvironmentPage } from './EnvironmentPage'
 import { I18nProvider } from './i18n'
 
 async function settle(n = 10) {
@@ -105,4 +107,27 @@ describe('доступ: подтверждения', () => {
     await settle()
     expect(remove).toHaveBeenCalledWith(7, 5)
   })
+})
+
+it('показывает доступ по роли отдельно от выданных политик окружения', async () => {
+  const admin = toAuth({ username: 'admin', role: 'admin', level: 40, role_title: 'Админ', totp_enabled: false })
+  vi.stubGlobal('fetch', async (url: string) => Response.json(
+    url.endsWith('/permissions') ? { list: true, read: true, write: true } : [],
+  ))
+  const whoSees = vi.spyOn(api, 'whoSees').mockResolvedValueOnce([])
+  wrap(<AuthProvider value={admin}><EnvironmentPage envId={2} /></AuthProvider>)
+  fireEvent.click(await screen.findByRole('button', { name: 'Меню' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Права доступа' }))
+  expect(await screen.findByText('Выданных политик нет.')).toBeTruthy()
+  expect(screen.getByText('Владелец и админы имеют доступ к окружению по роли.')).toBeTruthy()
+
+  whoSees.mockResolvedValueOnce([{
+    subject: 'fixture-user', kind: 'user', actions: ['read'], effect: 'allow', until: '', whole_project: false,
+  }])
+  fireEvent.click(screen.getByRole('button', { name: 'Закрыть' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Меню' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Права доступа' }))
+  expect(await screen.findByText('fixture-user')).toBeTruthy()
+  expect(screen.getByText('Владелец и админы имеют доступ к окружению по роли.')).toBeTruthy()
+  expect(screen.queryByText('Выданных политик нет.')).toBeNull()
 })
