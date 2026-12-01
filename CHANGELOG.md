@@ -4,6 +4,24 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [1.1.4] - 2026-12-01
+
+### Security
+
+- Keep the vault root key with the owner. Only an owner creates the vault,
+  rotates the root key, and saves or forgets the key file on the server. An
+  admin can still seal the panel.
+- Only an owner changes the alert channels and the audit log copy. An admin
+  can view them and send a test alert.
+- Require an admin to have two-factor authentication on to build the emergency
+  archive.
+
+### Upgrade notes
+
+- Since 1.1.3, alert settings from the server environment take precedence over
+  the ones saved in the panel. If both set the same channel, alerts go to the
+  value from `.env`.
+
 ## [1.1.3] - 2026-11-30
 
 ### Security
@@ -414,6 +432,8 @@ First public release.
   the panel from source by itself. The agent image for Kubernetes is built for
   amd64 and arm64.
 
+[1.1.4]: https://github.com/mihsergeev/Sekvyr/releases/tag/v1.1.4
+[1.1.3]: https://github.com/mihsergeev/Sekvyr/releases/tag/v1.1.3
 [1.1.2]: https://github.com/mihsergeev/Sekvyr/releases/tag/v1.1.2
 [1.1.1]: https://github.com/mihsergeev/Sekvyr/releases/tag/v1.1.1
 [1.1.0]: https://github.com/mihsergeev/Sekvyr/releases/tag/v1.1.0

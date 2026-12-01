@@ -106,6 +106,21 @@ async def get_panel_admin(user: CurrentUser) -> User:
 PanelAdminUser = Annotated[User, Depends(get_panel_admin)]
 
 
+async def get_owner(user: CurrentUser) -> User:
+    """Корневой ключ сейфа и внешние каналы (оповещения, копия журнала).
+
+    Админ равен владельцу по данным, но эти действия защищают панель от тех,
+    кто ею управляет: ротация ключа оставила бы его знание у админа и после
+    понижения, а выключенная копия журнала скрыла бы его же действия.
+    """
+    if user.role != roles.OWNER:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Требуются права владельца панели")
+    return user
+
+
+OwnerUser = Annotated[User, Depends(get_owner)]
+
+
 def min_level(level: int):
     """Зависимость "роль не ниже такой-то". Уровнями, а не перечислением ролей:
     новая роль в середине шкалы не потребует править каждый роутер."""

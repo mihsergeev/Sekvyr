@@ -9,6 +9,7 @@ import {
   type AlertsConfig,
   type BackupState,
 } from './api'
+import { useAuth } from './auth'
 import { useDialogs, type DialogField } from './Dialogs'
 import { ErrorNote } from './Notes'
 import { useI18n } from './i18n'
@@ -28,6 +29,7 @@ import { formatDateTime } from './time'
 
 export function OpsPage() {
   const { t } = useI18n()
+  const auth = useAuth()
   const { ask, confirm, notify } = useDialogs()
   const [alerts, setAlertsState] = useState<AlertsConfig | null>(null)
   const [backup, setBackup] = useState<BackupState | null>(null)
@@ -259,9 +261,13 @@ export function OpsPage() {
           <button className="ghost small-btn" onClick={check} disabled={busy || !alerts?.enabled}>
             {t('Проверить')}
           </button>
-          <button className="small-btn" onClick={editAlerts} disabled={busy || !alerts || !editableAlertFields.length}>
-            {t('Настроить')}
-          </button>
+          {/* Каналы и копия журнала - защита от тех, кто управляет панелью:
+              их меняет только владелец, админ видит и проверяет. */}
+          {auth.isOwner && (
+            <button className="small-btn" onClick={editAlerts} disabled={busy || !alerts || !editableAlertFields.length}>
+              {t('Настроить')}
+            </button>
+          )}
         </div>
 
         <div className="ops-facts">
@@ -301,6 +307,9 @@ export function OpsPage() {
           )}
         </div>
 
+        {!auth.isOwner && (
+          <p className="muted small">{t('Каналы оповещений и копию журнала меняет только владелец.')}</p>
+        )}
         {alerts?.from_env.length ? (
           <p className="muted small">
             {t('Задано в .env: {fields}', {

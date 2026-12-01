@@ -107,6 +107,9 @@ describe('админ панели', () => {
   it('админ управляет младшей ролью, но не владельцем или другим админом', async () => {
     const admin = toAuth({ ...owner, username: 'admin', role: 'admin' })
     expect(admin.hasFullAccess).toBe(true)
+    // корневой ключ и каналы оповещений - только владельцу
+    expect(admin.isOwner).toBe(false)
+    expect(toAuth(owner).isOwner).toBe(true)
     vi.spyOn(api, 'listUsers').mockResolvedValue([
       person(1, 'owner', 'owner'),
       person(2, 'peer', 'admin'),

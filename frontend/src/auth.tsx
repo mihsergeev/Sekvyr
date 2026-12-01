@@ -24,6 +24,8 @@ export function canManageRole(actor: Role, target: Role) {
 
 export type Auth = Me & {
   hasFullAccess: boolean
+  /** только владелец: корневой ключ сейфа, оповещения и копия журнала */
+  isOwner: boolean
   /** ответственный и выше: список учеток и журнал */
   isManager: boolean
   /** только чтение */
@@ -37,6 +39,7 @@ const empty: Auth = {
   role_title: '',
   totp_enabled: false,
   hasFullAccess: false,
+  isOwner: false,
   isManager: false,
   isViewer: true,
 }
@@ -47,6 +50,7 @@ export function toAuth(me: Me): Auth {
   return {
     ...me,
     hasFullAccess: me.role === 'owner' || me.role === 'admin',
+    isOwner: me.role === 'owner',
     isManager: me.level >= LEVELS.maintainer,
     isViewer: me.role === 'viewer',
   }

@@ -290,12 +290,12 @@ async def test_admin_has_full_panel_access_without_policy(client, owner_headers,
     assert found.status_code == 200
     assert "FIXTURE_VALUE" in found.text
 
+    # Архив админ собирает только со своим вторым фактором: test_owner_boundaries.py.
     archive = await client.post(
         "/api/ops/emergency", headers=admin,
         json={"password": "archive-fixture-password", "login_password": "member-pass-2026"},
     )
-    assert archive.status_code == 200
-    assert "Content-Disposition" in archive.headers
+    assert archive.status_code == 403
 
 
 async def test_admin_account_hierarchy_and_revocation(client, owner_headers, env_id):

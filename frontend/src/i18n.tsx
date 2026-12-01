@@ -53,6 +53,8 @@ const EN: Record<string, string> = {
   Владелец: 'Owner',
   Админ: 'Admin',
   'Задано в .env: {fields}': 'Configured in .env: {fields}',
+  'Каналы оповещений и копию журнала меняет только владелец.':
+    'Only the owner can change alert channels and the audit log copy.',
   Ответственный: 'Maintainer',
   Разработчик: 'Developer',
   Наблюдатель: 'Viewer',

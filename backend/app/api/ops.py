@@ -23,7 +23,7 @@ from sqlalchemy import select
 from app import alerts, audit, backups, e2e2, emergency, machines, ratelimit, roles, urlguard
 from app.api.auth import confirm_password, consume_totp, reauth_failed
 from app.config import get_settings
-from app.deps import PanelAdminUser, SessionDep, UnsealedBox, get_unsealed_box, peer_ip
+from app.deps import OwnerUser, PanelAdminUser, SessionDep, UnsealedBox, get_unsealed_box, peer_ip
 from app.models import E2E2View, User
 
 router = APIRouter(prefix="/ops", tags=["ops"])
@@ -127,7 +127,7 @@ async def get_alerts(_: PanelAdminUser, session: SessionDep) -> AlertsOut:
 
 
 @router.put("/alerts", response_model=AlertsOut)
-async def put_alerts(body: AlertsIn, request: Request, user: PanelAdminUser, session: SessionDep):
+async def put_alerts(body: AlertsIn, request: Request, user: OwnerUser, session: SessionDep):
     """Пустое поле оставляет прежнее значение, "-" очищает канал.
 
     Такой договор нужен из-за маскирования: интерфейс не знает полного токена и
@@ -215,6 +215,12 @@ async def emergency_archive(
     сессии владельца не должно хватать, чтобы вынести все хранилище одним
     запросом.
     """
+    # Админа назначает владелец вместе с паролем, поэтому одного пароля мало:
+    # без своего второго фактора админ архив не собирает.
+    if user.role != roles.OWNER and not user.totp_enabled:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN, "Админу для аварийного архива нужен второй фактор"
+        )
     attempt = await confirm_password(
         session, user, body.login_password, request,
         message="Неверный пароль", code=status.HTTP_403_FORBIDDEN,

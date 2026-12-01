@@ -275,9 +275,10 @@ export function VaultPage({ onStatus }: { onStatus?: (s: VaultStatus) => void })
 
   if (!status) return <div className="card">{error || '…'}</div>
 
-  // У запертой панели из редких действий остается одно - забыть ключ,
-  // сохраненный на сервере. Если и его нет, показывать нечего.
-  const hasMenu = !status.sealed || Boolean(status.key_file_path && status.key_file_present)
+  // Корневой ключ - дело владельца. У запертой панели из редких действий
+  // остается одно - забыть ключ, сохраненный на сервере. Если и его нет,
+  // показывать нечего.
+  const hasMenu = auth.isOwner && (!status.sealed || Boolean(status.key_file_path && status.key_file_present))
   const keyActionsDisabled = Boolean(busy || hasMaterial)
 
   const state = !status.initialized ? 'off' : status.sealed ? 'bad' : 'ok'
@@ -512,7 +513,7 @@ export function VaultPage({ onStatus }: { onStatus?: (s: VaultStatus) => void })
         </div>
       )}
 
-      {!status.initialized && auth.hasFullAccess && !hasMaterial && (
+      {!status.initialized && auth.isOwner && !hasMaterial && (
         <div className="card stack">
           <h3>{t('Создать сейф')}</h3>
           <p className="muted small">

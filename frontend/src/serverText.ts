@@ -68,6 +68,8 @@ const EXACT: Record<string, string> = {
   'Неверный пароль': 'Wrong password',
   'Нужен код второго фактора': 'A two-factor code is required',
   'Неверный код второго фактора': 'Wrong two-factor code',
+  'Админу для аварийного архива нужен второй фактор':
+    'An admin needs two-factor authentication to build the emergency archive',
 
   // логотип
   'В SVG есть скрипты или внешние ссылки — сохраните логотип без них или загрузите PNG':

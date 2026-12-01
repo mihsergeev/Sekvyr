@@ -25,7 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import alerts, audit, crypto, envkeys, sealbox, shamir
 from app.config import get_settings
-from app.deps import BoxDep, MaintainerUser, PanelAdminUser, SessionDep, peer_ip
+from app.deps import BoxDep, MaintainerUser, OwnerUser, PanelAdminUser, SessionDep, peer_ip
 from app.models import User
 
 router = APIRouter(prefix="/vault", tags=["vault"])
@@ -209,7 +209,7 @@ def _init_proof(user: User, body: InitIn, root: bytes, root_key: str, shares: li
 
 
 @router.post("/init/prepare", response_model=PreparedInit)
-async def prepare_init(body: InitIn, response: Response, user: PanelAdminUser, session: SessionDep) -> PreparedInit:
+async def prepare_init(body: InitIn, response: Response, user: OwnerUser, session: SessionDep) -> PreparedInit:
     _validate_init(body)
     if (await sealbox.read_meta(session)).initialized:
         raise HTTPException(status.HTTP_409_CONFLICT, "сейф уже заведён")
@@ -222,7 +222,7 @@ async def prepare_init(body: InitIn, response: Response, user: PanelAdminUser, s
 
 @router.post("/init", response_model=InitOut)
 async def init(
-    body: InitCommitIn, request: Request, response: Response, user: PanelAdminUser, session: SessionDep, box: BoxDep
+    body: InitCommitIn, request: Request, response: Response, user: OwnerUser, session: SessionDep, box: BoxDep
 ) -> InitOut:
     _validate_init(body)
     seal_epoch = box.seal_epoch
@@ -466,7 +466,7 @@ def _prepared_root(
 
 @router.post("/rotate-root/prepare", response_model=PreparedRotation)
 async def prepare_root_rotation(
-    response: Response, _user: PanelAdminUser, session: SessionDep, box: BoxDep
+    response: Response, _user: OwnerUser, session: SessionDep, box: BoxDep
 ) -> PreparedRotation:
     """Показывает материал заранее, чтобы его сохранили до необратимой смены."""
     meta = await sealbox.read_meta(session)
@@ -486,7 +486,7 @@ async def prepare_root_rotation(
 
 @router.post("/rotate-root", response_model=RotateOut)
 async def rotate_root(
-    request: Request, response: Response, user: PanelAdminUser, session: SessionDep,
+    request: Request, response: Response, user: OwnerUser, session: SessionDep,
     box: BoxDep, _key_lock: KeyFileLock, body: PreparedRotation | None = None,
 ) -> RotateOut:
     """Новый корневой ключ. Значения не трогаются: перекладываются обертки
@@ -592,7 +592,7 @@ def _key_file(settings) -> Path:
 
 @router.post("/remember-key", response_model=KeyFileOut)
 async def remember_key(
-    request: Request, user: PanelAdminUser, session: SessionDep, box: BoxDep, _key_lock: KeyFileLock
+    request: Request, user: OwnerUser, session: SessionDep, box: BoxDep, _key_lock: KeyFileLock
 ) -> KeyFileOut:
     """Сохранить корневой ключ файлом, чтобы панель поднималась сама.
 
@@ -637,7 +637,7 @@ async def remember_key(
 
 @router.post("/forget-key", response_model=KeyFileOut)
 async def forget_key(
-    request: Request, user: PanelAdminUser, session: SessionDep, _key_lock: KeyFileLock
+    request: Request, user: OwnerUser, session: SessionDep, _key_lock: KeyFileLock
 ) -> KeyFileOut:
     """Убрать сохраненный ключ: панель снова будет ждать ручного ввода."""
     await envkeys.lock_material(session, exclusive=True)

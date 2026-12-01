@@ -87,6 +87,12 @@ how that rule is kept. Who can attack the panel and what stops them is in the
   (project, environment, path), what is allowed and until when.
 - Owners and admins can access every project and the panel settings without a
   policy, and both meet approval level 40. All other roles need a policy.
+- Only an owner creates the vault, rotates the root key, and saves or forgets
+  the key file on the server. Only an owner changes the alert channels and the
+  audit log copy. These controls protect the panel from the people who run it:
+  a rotation would leave the new key with an admin after a demotion, and a
+  disabled log copy would hide the admin's own actions. An admin can still seal
+  the panel, view the alert settings and send a test alert.
 - A deny beats an allow, an expired grant does nothing, and a grant can require
   two-factor authentication to be on. That is a condition of access, not a
   reminder. A refusal under such a grant says so: two-factor is needed, not
@@ -307,7 +313,9 @@ how that rule is kept. Who can attack the panel and what stops them is in the
 - The emergency archive: all values in one sealed file under an archive
   password of its own, 12 characters or more, which the panel does not store.
   Owners and admins can build it with their own password and a second-factor
-  code when enabled. Every build goes to the log and to the alerts.
+  code. An owner without two-factor needs only the password. An admin must have
+  two-factor on, because the owner sets the admin's password. Every build goes
+  to the log and to the alerts.
 - `ops/breakglass.py` opens it. It is a standalone file with no imports from the
   panel: in an emergency only Python and `cryptography` are needed. It also gets
   values out of a database dump when the root key or the shares are at hand.

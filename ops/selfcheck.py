@@ -429,7 +429,7 @@ def check_routes_are_guarded() -> None:
             required = (
                 r"CurrentMachine"
                 if name == "machine.py" or (name == "e2e2.py" and (path == "/capabilities" or path.startswith("/e2e2/")))
-                else r"(CurrentUser|PanelAdminUser|MaintainerUser)"
+                else r"(CurrentUser|OwnerUser|PanelAdminUser|MaintainerUser)"
             )
             if not re.search(required, body):
                 who = "машинной личности" if name == "machine.py" else "учётной записи"
