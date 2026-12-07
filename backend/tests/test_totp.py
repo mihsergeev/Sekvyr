@@ -78,6 +78,10 @@ async def test_enable_and_login_with_code(client: httpx.AsyncClient, owner_heade
 
 
 async def test_in_flight_start_cannot_replace_enabled_factor(client, owner_headers, monkeypatch):
+    # Окно замерзает: иначе код "на шаг раньше", посчитанный в конце 30 секунд,
+    # сервер проверял уже в следующем окне, где он на два шага старше и не годится.
+    frozen = totp.counter_now()
+    monkeypatch.setattr(totp, "counter_now", lambda now=None: frozen)
     initial = await client.post("/api/auth/2fa/start", headers=owner_headers)
     assert initial.status_code == 200
     secret = initial.json()["secret"]

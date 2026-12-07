@@ -73,7 +73,12 @@ def create_engine_and_factory(
     db_url: str,
 ) -> tuple[AsyncEngine, async_sessionmaker[AsyncSession]]:
     ensure_sqlite_dir(db_url)
-    engine = create_async_engine(db_url)
+    # Перезапуск PostgreSQL (обновление образа, рестарт контейнера) рвет
+    # соединения в пуле, а пул узнает об этом только на запросе: каждое старое
+    # соединение один раз отдавало 500, и панель отвечала ошибками, пока их все
+    # не перебрали. Пинг перед выдачей стоит один круг до базы и заменяет мертвое
+    # соединение новым до запроса.
+    engine = create_async_engine(db_url, pool_pre_ping=True)
     enforce_sqlite_foreign_keys(engine)
     factory = async_sessionmaker(engine, expire_on_commit=False)
     return engine, factory

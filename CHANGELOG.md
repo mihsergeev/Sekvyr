@@ -4,6 +4,21 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [1.1.5] - 2026-12-08
+
+### Fixed
+
+- Check pooled database connections before use. After PostgreSQL restarted,
+  for example to update its image, every stale connection in the pool answered
+  one request with an error until the backend was restarted too.
+- Make a two-factor test independent of the 30-second window boundary.
+
+### Upgrade notes
+
+- The 1.1.4 PostgreSQL image (patched busybox and OpenSSL, still PostgreSQL
+  18.7) can now be applied to a digest-pinned installation without restarting
+  the backend afterwards. Back up first, as for any upgrade.
+
 ## [1.1.4] - 2026-12-07
 
 ### Security
@@ -482,6 +497,7 @@ First public release.
   the panel from source by itself. The agent image for Kubernetes is built for
   amd64 and arm64.
 
+[1.1.5]: https://github.com/mihsergeev/Sekvyr/releases/tag/v1.1.5
 [1.1.4]: https://github.com/mihsergeev/Sekvyr/releases/tag/v1.1.4
 [1.1.3]: https://github.com/mihsergeev/Sekvyr/releases/tag/v1.1.3
 [1.1.2]: https://github.com/mihsergeev/Sekvyr/releases/tag/v1.1.2
