@@ -162,7 +162,12 @@ export function Palette({
 
   return (
     <div className="modal-backdrop palette-backdrop" onMouseDown={onClose}>
-      <div className="card modal palette" onMouseDown={(e) => e.stopPropagation()}>
+      <div
+        className="card modal palette"
+        role="dialog" aria-modal="true"
+        aria-label={t('Переход по панели')}
+        onMouseDown={(e) => e.stopPropagation()}
+      >
         <input
           autoFocus
           className="palette-input"

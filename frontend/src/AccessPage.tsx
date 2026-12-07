@@ -660,7 +660,7 @@ export function AccessPage({
 
       {granting && (
         <div className="modal-backdrop">
-          <div className="card modal grant-modal stack">
+          <div className="card modal grant-modal stack" role="dialog" aria-modal="true" aria-label={t('Выдать доступ')}>
             <h3>{t('Выдать доступ')}</h3>
 
             <div className="grant-grid">

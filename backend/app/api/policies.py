@@ -15,8 +15,8 @@ from fastapi import APIRouter, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from app import access, audit, machines
-from app.roles import VIEWER
+from app import access, alerts, audit, machines
+from app.roles import ADMIN, VIEWER
 from app.audit import to_utc
 from app.deps import CurrentUser, PanelAdminUser, SessionDep, peer_ip
 from app.models import (
@@ -237,6 +237,15 @@ async def create_policy(
         ip=peer_ip(request),
     )
     await session.commit()
+    if user.role == ADMIN and policy.effect == "allow":
+        # Право, выданное админом, переживает его понижение (см. users.create_user).
+        await alerts.notify(
+            session,
+            f"🔑 Sekvyr: админ «{user.username}» выдал право "
+            f"{described.subject_type}:{described.subject_name} — {','.join(described.actions)} "
+            f"{described.project_slug or 'все проекты'}"
+            f"{'/' + described.environment_name if described.environment_name else ''}",
+        )
     return described
 
 
@@ -320,6 +329,11 @@ async def add_member(
             ip=peer_ip(request),
         )
     await session.commit()
+    if exists is None and user.role == ADMIN:
+        await alerts.notify(
+            session,
+            f"👥 Sekvyr: админ «{user.username}» добавил «{member.username}» в группу «{group.name}»",
+        )
 
 
 @router.delete(

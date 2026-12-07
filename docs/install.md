@@ -126,7 +126,7 @@ mkdir -p /srv/caddy && cd /srv/caddy
 cat > compose.yml <<'YML'
 services:
   caddy:
-    image: lucaslorentz/caddy-docker-proxy:2.13-alpine
+    image: lucaslorentz/caddy-docker-proxy:2.13-alpine@sha256:3e6cf4a6382da0cd14108a69929d7f8cc59e9a59cae4c9795071fa392ffa8036
     restart: unless-stopped
     logging:
       driver: json-file
@@ -248,13 +248,19 @@ With the released images the panel moves from release to release: the code next
 to it and the images must be of one version, and `ops/update.sh` keeps
 `SEKVYR_IMAGE_TAG` in step with the checked-out tag. The images of the new
 release are pulled before the backup. If they cannot be pulled (no access to
-ghcr.io, or the release was tagged minutes ago and CI is still building it),
-the script stops and nothing changes.
+ghcr.io, or the release is tagged but its images are not published yet: they
+appear only after the reviewed release is promoted, see
+[panel-rc.md](panel-rc.md)), the script stops and nothing changes.
 
-The postgres and caddy images are not updated by `ops/update.sh`: their tags are
-fixed in compose, and a new database image is a separate decision. Fresh
-patches of the same tag arrive with `docker compose pull db` (and `caddy`, if
-it comes from this compose) and `docker compose up -d`, after a backup.
+`ops/update.sh` does not update the postgres and caddy images. The database
+comes from the floating `postgres:18-alpine` tag in `compose.yml`: it stays on
+the image already on disk until you pull it, and a new database image is a
+separate decision. Fresh patches of that tag arrive with
+`docker compose pull db` and `docker compose up -d`, after a backup. caddy
+lives in its own `/srv/caddy/compose.yml`, and quickstart pins it by digest
+(`2.13-alpine@sha256:...`): `docker compose pull` there brings nothing new.
+To move caddy to a newer build, replace the digest in that file after checking
+it, then run `docker compose up -d` in `/srv/caddy`.
 
 ## Maintenance scripts
 
@@ -317,7 +323,8 @@ sudo grep -E '^(ts|sealed|alerts_ok)=' data/heartbeat   # the pulse: time, lock 
 
 The heartbeat file also holds the bot token and the webhook address, so the
 command above shows only the state lines: keep the whole file out of chats and
-tickets.
+tickets. The same goes for `data/watchdog.channel`: the watchdog keeps a copy
+of the alert channel there to report a panel whose heartbeat is gone.
 
 Common cases:
 

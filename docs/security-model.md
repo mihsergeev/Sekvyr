@@ -18,7 +18,10 @@ how that rule is kept. Who can attack the panel and what stops them is in the
   checked against the version. A row cannot be moved to another environment, put
   in place of another key or passed off as another version number: the read fails
   instead of returning "some other value". Making an older version current again
-  by editing the tables is not caught this way: see the threat model.
+  by editing the tables is not caught this way, and neither is swapping the
+  folders of two keys with the same name: the folder is checked against the
+  version row, not against the ciphertext. Both need write access to the
+  database: see the threat model.
 - The root key lives only in process memory. All the database keeps of it is a
   check marker, the ciphertext of a known string. Neither the key nor its hash is
   there.
@@ -32,6 +35,14 @@ how that rule is kept. Who can attack the panel and what stops them is in the
   message.
 - Rotation: an environment key is replaced with the whole history re-encrypted,
   the root key by re-wrapping, after which the old shares no longer fit.
+  Root rotation does not change the environment keys themselves. If the old
+  root key leaked together with any dump taken before the rotation (backups are
+  kept for 14 nights and may go offsite), the environment keys from that dump
+  still open values in later dumps. After a suspected root key leak, rotate the
+  root key **and** the key of every environment.
+- Sealing holds until the next restart if the root key is kept on the server
+  (`SEKVYR_ROOT_KEY_FILE` or `SEKVYR_ROOT_KEY`): the panel unseals itself again on
+  start. To keep it sealed, the owner removes the stored key ("forget the key").
 - Renaming a key is a new version with re-encryption, not an edit of the row.
   Otherwise a rename could slip someone else's value to the application under the
   name it expects.
@@ -55,7 +66,12 @@ how that rule is kept. Who can attack the panel and what stops them is in the
 - The sign-in token is a JWT with a lifetime (12 hours by default,
   `SEKVYR_JWT_TTL_MINUTES`) and a version. A password change, a disabled account
   or a role change bumps the version, so tokens issued earlier stop working at
-  once rather than when they expire.
+  once rather than when they expire. Signing out bumps it too: a copy of the
+  token taken from a shared computer stops working, and so do the account's
+  sessions on other devices.
+- API responses are sent with `Cache-Control: no-store`, so values, `.env`
+  exports and version history do not stay in the browser's disk cache after
+  signing out.
 - A wrong password and a missing account get the same answer, in the same time:
   the hash is checked even when there is no account. Otherwise guessing names
   would tell who is in the panel.
@@ -93,6 +109,11 @@ how that rule is kept. Who can attack the panel and what stops them is in the
   a rotation would leave the new key with an admin after a demotion, and a
   disabled log copy would hide the admin's own actions. An admin can still seal
   the panel, view the alert settings and send a test alert.
+- An account, a grant or a group membership that an admin creates outlives the
+  admin's demotion just as a known key would. The panel therefore alerts the
+  owner whenever an admin creates an account, grants an allow policy or adds
+  someone to a group. After demoting an admin, review what they created in the
+  audit log.
 - A deny beats an allow, an expired grant does nothing, and a grant can require
   two-factor authentication to be on. That is a condition of access, not a
   reminder. A refusal under such a grant says so: two-factor is needed, not
@@ -333,7 +354,8 @@ how that rule is kept. Who can attack the panel and what stops them is in the
   internal network. The check runs when an address is saved in the UI; values
   from `.env` are taken as is: they are set by whoever already runs the server.
 - Channel settings and the bot token are stored in plain text, in the database
-  and in the heartbeat file with mode 0600. That is a deliberate trade: a sealed
+  in the heartbeat file and in the watchdog's copy of the channel
+  (`data/watchdog.channel`), both with mode 0600. That is a deliberate trade: a sealed
   panel cannot decrypt its own token, and that is exactly when it has to say it
   is sealed.
 - `ops/panel-watchdog.sh` runs outside the containers and reads the panel's

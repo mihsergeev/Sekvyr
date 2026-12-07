@@ -206,7 +206,11 @@ export function SecretEditor({
 
   return (
     <div className="modal-backdrop">
-      <div className="card modal modal-wide stack">
+      <div
+        className="card modal modal-wide stack"
+        role="dialog" aria-modal="true"
+        aria-label={secret ? secret.name : t('Новый ключ')}
+      >
         {/* Заголовок - сам ключ: отдельная строка "Новое значение ключа" ничего
             не добавляла к тому, что и так видно по содержимому окна. */}
         {secret ? (
@@ -370,6 +374,34 @@ export function HistoryModal({
   const [diffs, setDiffs] = useState<Record<number, DiffLine[] | 'closed'>>({})
   const [error, setError] = useState('')
 
+  // Расшифрованные прежние значения живут на экране столько же, сколько
+  // открытое значение в списке: у каждой версии свой таймер с момента показа.
+  // Раньше раскрытая история держала старые значения, пока окно не закроют.
+  const hideTimers = useRef(new Map<number, number>())
+  const forgetDiffs = useCallback(() => {
+    for (const timer of hideTimers.current.values()) window.clearTimeout(timer)
+    hideTimers.current.clear()
+    setDiffs({})
+  }, [])
+  useEffect(() => forgetDiffs, [forgetDiffs])
+  function showDiff(version: number, lines: DiffLine[]) {
+    setDiffs((d) => ({ ...d, [version]: lines }))
+    window.clearTimeout(hideTimers.current.get(version))
+    hideTimers.current.set(
+      version,
+      window.setTimeout(() => {
+        hideTimers.current.delete(version)
+        setDiffs((d) => {
+          const next = { ...d }
+          delete next[version]
+          return next
+        })
+        // Раскрытая строка без значений иначе висела бы в "Загружаем…".
+        setOpen((current) => (current === version ? null : current))
+      }, HIDE_AFTER_MS),
+    )
+  }
+
   const reload = useCallback(async () => {
     try {
       setRows(await secretHistory(envId, secret.name, secret.path))
@@ -430,7 +462,7 @@ export function HistoryModal({
               (await readSecretVersion(envId, secret.name, secret.path, prev.version)).value,
             )
           : ''
-      setDiffs((d) => ({ ...d, [v.version]: lineDiff(before, after) }))
+      showDiff(v.version, lineDiff(before, after))
     } catch (e) {
       setError(err(e))
     }
@@ -449,7 +481,7 @@ export function HistoryModal({
       // прежнее, и молча закрытое окно читалось бы как "вернул".
       if (res.pending) toast(t('отправлено на подтверждение'))
       setOpen(null)
-      setDiffs({})
+      forgetDiffs()
       await reload()
       onChanged()
     } catch (e) {
@@ -459,7 +491,7 @@ export function HistoryModal({
 
   return (
     <div className="modal-backdrop">
-      <div className="card modal modal-wide stack">
+      <div className="card modal modal-wide stack" role="dialog" aria-modal="true" aria-label={`${t('История')}: ${secret.name}`}>
         <h3>
           {t('История')}: {secret.name}
         </h3>
@@ -628,7 +660,7 @@ export function ImportModal({
 
   return (
     <div className="modal-backdrop">
-      <div className="card modal modal-wide stack">
+      <div className="card modal modal-wide stack" role="dialog" aria-modal="true" aria-label={t('Импорт .env')}>
         <h3>{t('Импорт .env')}</h3>
         <label className="file-pick">
           {t('Выбрать файл')}
@@ -966,7 +998,7 @@ export function BulkEditModal({
 
   return (
     <div className="modal-backdrop">
-      <div className="card modal modal-full stack">
+      <div className="card modal modal-full stack" role="dialog" aria-modal="true" aria-label={t('Все значения')}>
         <h3>
           {t('Все значения')} <span className="muted">· {subject}</span>
         </h3>
@@ -1182,7 +1214,7 @@ export function SpreadModal({
 
   return (
     <div className="modal-backdrop">
-      <div className="card modal stack">
+      <div className="card modal stack" role="dialog" aria-modal="true" aria-label={t('Скопировать в другие окружения')}>
         <h3>{t('Скопировать в другие окружения')}</h3>
         <p className="muted small">
           {t('Значение записывается в выбранные окружения новой версией. Где оно уже совпадает, запись не создаётся.')}

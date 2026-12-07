@@ -83,6 +83,17 @@ done
 say() { printf '\n\033[1m→ %s\033[0m\n' "$*"; }
 die() { printf '\n\033[31m✗ %s\033[0m\n' "$*" >&2; exit 1; }
 
+# A line break in an option would give .env a line of its own (one more
+# variable after the domain, say). Refused before anything is installed.
+NL='
+'
+CR=$(printf '\r')
+for _opt in "$DOMAIN" "$ALLOW_IPS" "$TZONE"; do
+    case "$_opt" in
+        *"$NL"*|*"$CR"*) die "--domain, --allow-ips and --timezone take a single line" ;;
+    esac
+done
+
 case "$DIR" in
     /*) ;;
     *) DIR="$(pwd 2>/dev/null || echo /root)/$DIR" ;;
@@ -194,10 +205,13 @@ if docker ps --format '{{.Image}}' | grep -q caddy-docker-proxy; then
 else
     say "Starting caddy-docker-proxy (TLS and certificates)"
     mkdir -p /srv/caddy
+    # The image is pinned by digest next to its tag: caddy holds the Docker
+    # socket, and a tag moved upstream must not change it unnoticed. A new
+    # digest is a reviewed change here and in docs/install.md.
     cat > /srv/caddy/compose.yml <<'YML'
 services:
   caddy:
-    image: lucaslorentz/caddy-docker-proxy:2.13-alpine
+    image: lucaslorentz/caddy-docker-proxy:2.13-alpine@sha256:3e6cf4a6382da0cd14108a69929d7f8cc59e9a59cae4c9795071fa392ffa8036
     restart: unless-stopped
     logging:
       driver: json-file
@@ -413,7 +427,13 @@ else
     # panel whose password nobody was ever shown.
     mkdir -p secret && : > secret/owner-unshown
     ADMIN_PW=$(openssl rand -base64 18)
-    set_env() { sed -i "s|^$1=.*|$1=$2|" .env.new; }
+    # In the sed replacement \, & and the | delimiter are special: "a|b" broke
+    # the command, and "&" pasted the old line back. They are escaped here.
+    set_env() {
+        case "$2" in *"$NL"*|*"$CR"*) die "$1: the value must be a single line" ;; esac
+        _val=$(printf '%s' "$2" | sed 's/[\\|&]/\\&/g')
+        sed -i "s|^$1=.*|$1=$_val|" .env.new
+    }
     set_env SEKVYR_ADMIN_PASSWORD "$ADMIN_PW"
     set_env SEKVYR_JWT_SECRET "$(openssl rand -hex 32)"
     set_env SEKVYR_DB_PASSWORD "$(openssl rand -hex 24)"

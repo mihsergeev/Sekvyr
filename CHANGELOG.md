@@ -4,7 +4,7 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
-## [1.1.4] - 2026-12-01
+## [1.1.4] - 2026-12-07
 
 ### Security
 
@@ -15,6 +15,54 @@ All notable changes to this project are documented here. The format is based on
   can view them and send a test alert.
 - Require an admin to have two-factor authentication on to build the emergency
   archive.
+- Alert the owner when an admin creates an account, grants an allow policy or
+  adds someone to a group: such access outlives the admin's demotion.
+- Signing out revokes the token on the server. This also ends the account's
+  sessions on other devices, as a password change does.
+- Send API responses with `Cache-Control: no-store`, so values, `.env` exports
+  and version history do not stay in the browser's disk cache.
+- Sign out after inactivity even when the computer wakes from sleep: the first
+  action after the limit no longer extends an expired session.
+- Hide old values in the version history after the same delay as in the key
+  list, and fix the list timer that hid a reopened value too early or never.
+- Cap the audit log lines written for denials of unknown machines, so a flood
+  of bad credentials from many networks cannot grow the log without bound.
+- Hash the agent binary once per file instead of on every unauthenticated
+  download.
+- Refuse an install command built from a malformed `Host` header. Set
+  `SEKVYR_PANEL_URL` if the panel sits behind a proxy that rewrites it.
+- Refuse a second cluster record with the same signing keys.
+- Write machine reads of E2E2 snapshots to the audit log.
+- Give the project key wrapper of a browser-encrypted project only to users who
+  may read its values.
+- Do not write an unknown login name into the audit log or alerts as typed: a
+  password typed into the login field would end up there.
+- Check scrypt parameters and chunk sizes of sealed files before using them, in
+  the panel, `restore.sh` and `ops/breakglass.py`. Seal emergency archives with
+  scrypt N=2^17.
+- `ops/breakglass.py open` resets the mode of an existing output file to 0600.
+- Pin the caddy-docker-proxy image installed by quickstart by digest.
+- Add `form-action 'none'` and a `Permissions-Policy` header to the web UI.
+- Update opentelemetry-api to 1.45.3 (CVE-2026-126360). The dependency audit
+  in CI now fails the build instead of only reporting.
+
+### Fixed
+
+- Keep the audit log copy catching up when it falls behind, instead of one
+  batch of 200 entries per interval.
+- The emergency archive is sealed outside the event loop.
+- A refused `/me` (for example, a sign-in from an address the account does not
+  allow) shows the panel's reason and a sign-out button instead of "No
+  connection".
+- The watchdog alerts through the last known channel when the heartbeat file is
+  gone.
+- `ops/backup.sh` creates its files with mode 0600 from the start.
+- `ops/update.sh` tells how to roll back, with the backup it took, when the new
+  version does not answer.
+- quickstart escapes `|`, `&` and `\` in option values written to `.env`.
+- Upgrade every Alpine package in the frontend and agent images.
+- With PostgreSQL, a machine client ID containing a NUL character got a 400
+  without an audit entry instead of an ordinary refusal.
 
 ### Upgrade notes
 

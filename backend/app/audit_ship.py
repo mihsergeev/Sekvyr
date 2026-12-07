@@ -35,6 +35,11 @@ from app.models import AuditLog
 log = logging.getLogger("sekvyr.audit_ship")
 
 BATCH = 200
+# Пачек за один проход цикла. По одной пачке за проход копия не догоняла
+# бы журнал, который растет быстрее 400 записей в минуту, а пока она отстает,
+# срезанный хвост в базе не виден. Потолок - чтобы долгий догон не держал
+# соединение с приемником бесконечно.
+CATCH_UP_BATCHES = 50
 
 
 def _entry(row: AuditLog) -> dict:
@@ -107,7 +112,13 @@ async def run(session_factory, settings: Settings) -> None:
     complained = False
     while True:
         try:
-            sent = await ship_once(session_factory, settings, settings.panel_url)
+            sent = total = await ship_once(session_factory, settings, settings.panel_url)
+            for _ in range(CATCH_UP_BATCHES - 1):
+                if sent < BATCH:
+                    break
+                sent = await ship_once(session_factory, settings, settings.panel_url)
+                total += sent
+            sent = total
             if sent and complained:
                 complained = False
                 await alerts.notify_later(

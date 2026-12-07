@@ -798,7 +798,9 @@ async def create_enroll_token(
     )
     await session.commit()
 
-    panel = get_settings().panel_url or str(request.base_url).rstrip("/")
+    panel = machines.panel_address(get_settings().panel_url, str(request.base_url))
+    if panel is None:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Задайте адрес панели в SEKVYR_PANEL_URL: адрес из запроса не подходит для команды установки")
     project = (
         await session.get(Project, environment.project_id) if environment else None
     )
@@ -859,6 +861,31 @@ async def list_clusters(user: MaintainerUser, session: SessionDep) -> list[Clust
     return out
 
 
+async def _refuse_shared_keys(
+    session, keys: dict, issuer: str, audience: str, exclude_id: int | None = None
+) -> None:
+    """Один кластер - одна запись.
+
+    Тот же кластер, заведенный дважды, давал бы паре namespace/ServiceAccount
+    две машины, и какая из них ответит поду, решал бы порядок строк. Сверяем
+    сами открытые ключи, а не только kid: kid - просто строка. Запись с
+    другим issuer или audience не мешает: токен пода к ней не подойдет.
+    """
+    mine = kube.public_keys(keys)
+    for other in await session.scalars(select(Cluster)):
+        if other.id == exclude_id or (other.issuer, other.audience) != (issuer, audience):
+            continue
+        try:
+            shared = mine & kube.public_keys(kube.load_keys(other.jwks))
+        except kube.TokenError:
+            continue
+        if shared:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                f"Эти ключи уже принадлежат кластеру «{other.name}»",
+            )
+
+
 @router.post("/clusters", response_model=ClusterOut, status_code=status.HTTP_201_CREATED)
 async def create_cluster(
     body: ClusterIn, request: Request, user: MaintainerUser, session: SessionDep
@@ -869,9 +896,10 @@ async def create_cluster(
     первого пода, а разбираться в этом пришлось бы в кластере, а не в панели.
     """
     try:
-        kube.load_keys(body.jwks)
+        keys = kube.load_keys(body.jwks)
     except kube.TokenError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+    await _refuse_shared_keys(session, keys, body.issuer.strip(), body.audience.strip())
 
     cluster = Cluster(
         name=body.name.strip(),
@@ -936,9 +964,16 @@ async def update_cluster(
         ),
     )
     try:
-        kube.load_keys(body.jwks)
+        keys = kube.load_keys(body.jwks)
     except kube.TokenError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+    await _refuse_shared_keys(
+        session,
+        keys,
+        body.issuer.strip() or cluster.issuer,
+        body.audience.strip() or cluster.audience,
+        exclude_id=cluster.id,
+    )
     trust_changed = body.jwks != cluster.jwks
     changes = ["ключи"]
     if body.issuer.strip() and body.issuer.strip() != cluster.issuer:

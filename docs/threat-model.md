@@ -144,7 +144,9 @@ Channel settings live in the database in plain text, and the bot token also
 lives in the heartbeat file `data/heartbeat` with mode 0600. This is a
 deliberate trade: a panel that came up sealed cannot decrypt its own token, and
 that is exactly when it has to speak. A bot token is the right to write into one
-chat, not a key to the secrets.
+chat, not a key to the secrets. The watchdog keeps a copy of the channel in
+`data/watchdog.channel`, also with mode 0600, to report a panel whose heartbeat
+is gone.
 
 Webhooks configured through the UI require HTTPS and public IP addresses. The
 panel validates the destination at save time and connects only to an IP it

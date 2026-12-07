@@ -62,6 +62,30 @@ class SealedError(Exception):
     """Файл не открылся: не тот пароль, испорчен, обрезан или не наш формат."""
 
 
+# Заголовок читается до проверки целостности: параметры scrypt и длину куска
+# из подсунутого файла иначе брали бы как есть, и один файл занимал бы при
+# открытии гигабайты памяти и минуты процессора (restore.sh, breakglass).
+SCRYPT_N_RANGE = (1 << 14, 1 << 20)
+MAX_SEALED_CHUNK = 1 << 24
+TAG = 16
+
+
+def _check_kdf(n: int, r: int, p: int) -> None:
+    low, high = SCRYPT_N_RANGE
+    if not (low <= n <= high and n & (n - 1) == 0 and r == SCRYPT_R and p == SCRYPT_P):
+        raise SealedError("параметры scrypt в заголовке вне допустимых")
+
+
+def _chunk_limit(head: dict) -> int:
+    try:
+        chunk = int(head.get("chunk", CHUNK))
+    except (TypeError, ValueError):
+        raise SealedError("размер куска в заголовке не число") from None
+    if not 0 < chunk <= MAX_SEALED_CHUNK:
+        raise SealedError("размер куска в заголовке вне допустимого")
+    return chunk + TAG
+
+
 def derive(password: str, salt: bytes, *, n: int = SCRYPT_N, r: int = SCRYPT_R,
            p: int = SCRYPT_P) -> bytes:
     return Scrypt(salt=salt, length=KEY_SIZE, n=n, r=r, p=p).derive(password.encode())
@@ -83,6 +107,7 @@ def seal(
     key: bytes = b"",
     note: str = "",
     kind: str = "",
+    n: int = SCRYPT_N,
 ) -> dict:
     """Запечатывает поток. Пароль ИЛИ готовый ключ на 32 байта - что-то одно.
 
@@ -93,7 +118,8 @@ def seal(
         raise ValueError("нужен либо пароль, либо ключ на 32 байта")
     salt = os.urandom(16)
     if password:
-        secret = derive(password, salt)
+        _check_kdf(n, SCRYPT_R, SCRYPT_P)
+        secret = derive(password, salt, n=n)
     else:
         if len(key) != KEY_SIZE:
             raise ValueError("ключ должен быть длиной 32 байта")
@@ -103,7 +129,7 @@ def seal(
     head = {
         "v": 1,
         "kdf": "scrypt" if password else "raw",
-        "n": SCRYPT_N,
+        "n": n,
         "r": SCRYPT_R,
         "p": SCRYPT_P,
         "salt": salt.hex(),
@@ -156,13 +182,12 @@ def unseal(src: BinaryIO, dst: BinaryIO, *, password: str = "", key: bytes = b""
     if head.get("kdf") == "scrypt":
         if not password:
             raise SealedError("файл запечатан паролем — его и нужно ввести")
-        secret = derive(
-            password,
-            bytes.fromhex(head["salt"]),
-            n=int(head["n"]),
-            r=int(head["r"]),
-            p=int(head["p"]),
-        )
+        try:
+            n, r, p = int(head["n"]), int(head["r"]), int(head["p"])
+        except (KeyError, TypeError, ValueError):
+            raise SealedError("параметры scrypt в заголовке не разобрались") from None
+        _check_kdf(n, r, p)
+        secret = derive(password, bytes.fromhex(head["salt"]), n=n, r=r, p=p)
     else:
         if len(key) != KEY_SIZE:
             raise SealedError("файл запечатан ключом — нужен ключ на 32 байта")
@@ -171,12 +196,15 @@ def unseal(src: BinaryIO, dst: BinaryIO, *, password: str = "", key: bytes = b""
     aes = AESGCM(secret)
     prefix = bytes.fromhex(head["nonce_prefix"])
     head_hash = head["_hash"]
+    limit = _chunk_limit(head)
     index = 0
     while True:
         raw = src.read(LENGTH)
         if len(raw) < LENGTH:
             raise SealedError("файл обрывается: последний кусок не помечен как последний")
         size = struct.unpack(">I", raw)[0]
+        if size > limit:
+            raise SealedError("кусок длиннее, чем позволяет заголовок")
         blob = src.read(size)
         if len(blob) != size:
             raise SealedError("файл обрывается посреди куска")

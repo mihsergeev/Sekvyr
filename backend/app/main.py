@@ -326,7 +326,36 @@ def create_app() -> FastAPI:
     # обратный прокси отличает его от админки именно по префиксу (compose.caddy).
     app.include_router(machine.router, prefix="/api")
     app.include_router(e2e2_api.machine_router, prefix="/api")
+    app.add_middleware(NoStoreByDefault)
     return app
+
+
+class NoStoreByDefault:
+    """Ответы API по умолчанию не кешируются.
+
+    Значения секретов, выгрузка .env и история версий уходят обычными GET, а
+    без заголовка браузер вправе положить их в свой дисковый кеш, где они
+    переживут выход из панели. Маршрут, которому кеш нужен (логотип по адресу
+    с хешем), ставит свой Cache-Control - его не трогаем.
+    """
+
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_no_store(message) -> None:
+            if message["type"] == "http.response.start":
+                headers = list(message.get("headers", []))
+                if not any(name.lower() == b"cache-control" for name, _ in headers):
+                    headers.append((b"cache-control", b"no-store"))
+                    message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, send_no_store)
 
 
 app = create_app()

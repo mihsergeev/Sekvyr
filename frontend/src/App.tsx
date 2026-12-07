@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import {
+  ApiError,
   SESSION_GONE,
   getHealth,
+  getToken,
   isCurrentSession,
   me,
+  revokeToken,
   sessionStamp,
   setToken,
   watchToken,
@@ -125,8 +128,10 @@ export default function App() {
   const loadRevision = useRef(0)
   const [loading, setLoading] = useState(true)
   // Панель не ответила при загрузке. Это не конец сессии: токен цел, и экран
-  // входа здесь соврал бы. null - отвечает.
-  const [unreachable, setUnreachable] = useState<string | null>(null)
+  // входа здесь соврал бы. null - отвечает. refused - панель ответила отказом
+  // 4xx (например, вход с этого адреса учетке запрещен): тогда "Нет связи"
+  // было бы неправдой, а "Повторить" ничего не изменит - нужен выход.
+  const [unreachable, setUnreachable] = useState<{ text: string; refused: boolean } | null>(null)
   // Состояние страницы живет в адресе: ссылкой на проект или окружение можно
   // поделиться, работают "назад" и "вперед", а обновление страницы не бросает
   // человека на главную.
@@ -293,7 +298,10 @@ export default function App() {
       if (!current()) return
       forgetAllKeys()
       setUser(null)
-      setUnreachable(err instanceof Error ? err.message : String(err))
+      setUnreachable({
+        text: err instanceof Error ? err.message : String(err),
+        refused: err instanceof ApiError && err.status >= 400 && err.status < 500,
+      })
     } finally {
       if (current()) setLoading(false)
     }
@@ -378,7 +386,7 @@ export default function App() {
   // Бездействие считается по всем вкладкам сразу: отметка о последнем
   // действии общая (ACTIVE_KEY), и фоновая вкладка не выходит, пока в соседней
   // работают.
-  const logoutRef = useRef(() => {})
+  const logoutRef = useRef((_revoke?: boolean) => {})
   logoutRef.current = logout
   useEffect(() => {
     if (!user || !idleMinutes) return
@@ -395,25 +403,52 @@ export default function App() {
         // Хранилище закрыто: считаем по своей вкладке, как раньше.
       }
     }
-    const touch = () => {
-      last = Date.now()
-      share()
-    }
-    share()
-    const events = ['mousedown', 'keydown', 'wheel', 'touchstart', 'visibilitychange']
-    for (const name of events) window.addEventListener(name, touch, { passive: true })
-    const timer = window.setInterval(() => {
-      if (!isCurrentSession(session)) return
+    // Срок вышел - выход. true - сессию только что закрыли. Чужую сессию
+    // (токен уже сменился, эффект вот-вот пересоздастся) не трогаем.
+    const expire = () => {
+      if (!isCurrentSession(session)) return false
       let other = 0
       try {
         other = Number(localStorage.getItem(ACTIVE_KEY) ?? 0) || 0
       } catch {
         other = 0
       }
-      if (Date.now() - Math.max(last, other) >= idleMinutes * 60_000) logoutRef.current()
-    }, 30_000)
+      if (Date.now() - Math.max(last, other) < idleMinutes * 60_000) return false
+      // Без отзыва на сервере: он закрыл бы и сессии этой учетки на других
+      // устройствах из-за того, что здесь простояла одна вкладка. Токен из
+      // этого браузера уходит и так.
+      logoutRef.current(false)
+      return true
+    }
+    // Сначала срок, потом отметка. Раньше любое действие сразу обновляло
+    // отметку, а срок проверял только таймер раз в полминуты: после сна или
+    // блокировки экрана первое же движение мыши продлевало давно истекшую
+    // сессию, и выход по бездействию не срабатывал вовсе.
+    const touch = (event: Event) => {
+      if (expire()) {
+        // Действие, разбудившее панель после срока, не должно ничего сделать
+        // в старом экране: слушаем в фазе захвата и дальше его не пускаем.
+        event.stopPropagation()
+        return
+      }
+      last = Date.now()
+      share()
+    }
+    // Возврат на вкладку - не действие человека (вкладку могли открыть
+    // программно или просто переключиться мимо), но срок при этом проверяем
+    // сразу, не дожидаясь таймера.
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') expire()
+    }
+    share()
+    const events = ['mousedown', 'keydown', 'wheel', 'touchstart']
+    const opts = { capture: true, passive: true }
+    for (const name of events) window.addEventListener(name, touch, opts)
+    document.addEventListener('visibilitychange', onVisible)
+    const timer = window.setInterval(expire, 30_000)
     return () => {
-      for (const name of events) window.removeEventListener(name, touch)
+      for (const name of events) window.removeEventListener(name, touch, opts)
+      document.removeEventListener('visibilitychange', onVisible)
       window.clearInterval(timer)
     }
   }, [user, idleMinutes])
@@ -426,10 +461,16 @@ export default function App() {
     if (isCurrentSession(session)) logout()
   }
 
-  function logout() {
+  function logout(revoke = true) {
     // Выход по бездействию и после смены пароля спросить не может: защита
     // ухода снимается, иначе ее вопрос всплывал над экраном входа.
+    const token = getToken()
     setToken(null)
+    // Токен отзываем и на сервере, иначе украденная копия жила бы до своего
+    // срока. Ответа не ждем: локальный выход не зависит от связи. Соседние
+    // вкладки узнают о выходе из события storage и сервер не трогают - отзыв
+    // шлет только та, что выходит.
+    if (revoke) revokeToken(token)
     clearSession()
     setView({ kind: 'projects' })
   }
@@ -445,10 +486,12 @@ export default function App() {
           <div className="login-brand">
             <BrandLogo where="login" branding={branding} />
           </div>
-          <h2>{t('Нет связи с панелью')}</h2>
-          <p className="muted small">{unreachable}</p>
+          <h2>{unreachable.refused ? t('Панель отказала во входе') : t('Нет связи с панелью')}</h2>
+          <p className="muted small">{unreachable.text}</p>
           <p className="muted small">
-            {t('Сессия при этом не закончилась: когда панель ответит, работа продолжится с того же места.')}
+            {unreachable.refused
+              ? t('Можно выйти и войти под другой учётной записью или с разрешённого адреса.')
+              : t('Сессия при этом не закончилась: когда панель ответит, работа продолжится с того же места.')}
           </p>
           <button
             onClick={() => {
@@ -458,6 +501,11 @@ export default function App() {
           >
             {t('Повторить')}
           </button>
+          {unreachable.refused && (
+            <button className="ghost" onClick={() => logout()}>
+              {t('Выйти')}
+            </button>
+          )}
         </div>
       </div>
     )
@@ -536,6 +584,7 @@ export default function App() {
               className="ghost icon-btn"
               onClick={() => setMenuOpen((v) => !v)}
               aria-label={t('Меню')}
+              aria-expanded={menuOpen}
             >
               <span className="menu-gear">⚙</span>
             </button>

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import hashlib
 import json
 from typing import Annotated
 
@@ -9,7 +10,7 @@ from fastapi import APIRouter, Depends, Request, Response
 from sqlalchemy import delete, select, update
 
 from app import access, audit, e2e2, e2e2_rotation, machines, secrets_store
-from app.api.machine import CurrentMachine
+from app.api.machine import CurrentMachine, _record_read
 from app.api.machines_admin import _require_read, _require_reach
 from app.deps import CurrentUser, MaintainerUser, PanelAdminUser, SessionDep, UnsealedBox, get_unsealed_box, peer_ip
 from app.models import (
@@ -431,10 +432,28 @@ async def capabilities(_machine: CurrentMachine, session: SessionDep):
 
 
 @machine_router.get("/e2e2/views/{view_id}/envelopes/{envelope_hash}")
-async def machine_snapshot(view_id: str, envelope_hash: str, machine: CurrentMachine, session: SessionDep, box: UnsealedBox):
+async def machine_snapshot(view_id: str, envelope_hash: str, request: Request, machine: CurrentMachine, session: SessionDep, box: UnsealedBox):
     view = await get_view(session, view_id)
     await reader_grant(session, machine, view)
     _, encoded = await snapshot(session, view, envelope_hash)
+    # Как у обычного чтения: снимок с чужого адреса должен оставить след, хоть
+    # открыть его без ключа ноды и нельзя.
+    environment = await session.get(Environment, view.environment_id)
+    project = await session.get(Project, view.project_id)
+    if environment is not None and project is not None:
+        ip = peer_ip(request)
+        machine.last_seen_at = datetime.now(timezone.utc)
+        machine.last_ip = ip
+        await _record_read(
+            session,
+            machine,
+            environment,
+            target=f"{project.slug}/{environment.name}",
+            detail="снимок e2e2",
+            ip=ip,
+            fingerprint=hashlib.sha256(f"e2e2:{envelope_hash}".encode()).hexdigest(),
+        )
+        await session.commit()
     await get_unsealed_box(box)
     return raw_response(encoded)
 

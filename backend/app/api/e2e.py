@@ -219,6 +219,14 @@ async def get_wrap(project_id: int, user: CurrentUser, session: SessionDep) -> W
     await _require(session, user, project, access.LIST)
     if not project.e2e:
         return WrapOut(enabled=False)
+    # Соль, обертка и проверочный шифротекст - материал для офлайн-перебора
+    # пароля проекта. Тому, кто значений не читает, отпирать проект незачем.
+    try:
+        await _require(session, user, project, access.READ)
+    except HTTPException as exc:
+        if exc.status_code == status.HTTP_403_FORBIDDEN:
+            return WrapOut(enabled=True)
+        raise
     row = await session.scalar(
         select(ProjectKeyWrap).where(
             ProjectKeyWrap.project_id == project.id,

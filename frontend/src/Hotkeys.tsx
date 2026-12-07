@@ -37,7 +37,7 @@ export function Hotkeys({ onClose, canNavigate }: {
 
   return (
     <div className="modal-backdrop">
-      <div className="card modal stack">
+      <div className="card modal stack" role="dialog" aria-modal="true" aria-label={t('Сочетания клавиш')}>
         <h3>{t('Сочетания клавиш')}</h3>
         <p className="muted small">
           {t('Работают, пока курсор не стоит в поле ввода. Буквы можно набирать в любой раскладке.')}

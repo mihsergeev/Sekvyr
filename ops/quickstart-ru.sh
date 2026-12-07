@@ -83,6 +83,17 @@ done
 say() { printf '\n\033[1m→ %s\033[0m\n' "$*"; }
 die() { printf '\n\033[31m✗ %s\033[0m\n' "$*" >&2; exit 1; }
 
+# Перевод строки в ключе дал бы .env лишнюю строку (еще одну переменную после
+# домена, например). Отказываем до того, как что-либо поставлено.
+NL='
+'
+CR=$(printf '\r')
+for _opt in "$DOMAIN" "$ALLOW_IPS" "$TZONE"; do
+    case "$_opt" in
+        *"$NL"*|*"$CR"*) die "--domain, --allow-ips и --timezone принимают одну строку" ;;
+    esac
+done
+
 case "$DIR" in
     /*) ;;
     *) DIR="$(pwd 2>/dev/null || echo /root)/$DIR" ;;
@@ -193,10 +204,13 @@ if docker ps --format '{{.Image}}' | grep -q caddy-docker-proxy; then
 else
     say "Поднимаю caddy-docker-proxy (TLS и сертификаты)"
     mkdir -p /srv/caddy
+    # Образ закреплен digest'ом рядом с тегом: у caddy сокет Docker, и тег,
+    # переехавший на новую сборку, не должен незаметно его подменить. Новый
+    # digest - отдельная проверенная правка, здесь и в docs/install.ru.md.
     cat > /srv/caddy/compose.yml <<'YML'
 services:
   caddy:
-    image: lucaslorentz/caddy-docker-proxy:2.13-alpine
+    image: lucaslorentz/caddy-docker-proxy:2.13-alpine@sha256:3e6cf4a6382da0cd14108a69929d7f8cc59e9a59cae4c9795071fa392ffa8036
     restart: unless-stopped
     logging:
       driver: json-file
@@ -409,7 +423,13 @@ else
     # оставил бы панель, пароль от которой никому не показали.
     mkdir -p secret && : > secret/owner-unshown
     ADMIN_PW=$(openssl rand -base64 18)
-    set_env() { sed -i "s|^$1=.*|$1=$2|" .env.new; }
+    # В замене sed особые \, & и разделитель |: "a|b" ломал команду, а "&"
+    # вставлял обратно прежнюю строку. Здесь они экранируются.
+    set_env() {
+        case "$2" in *"$NL"*|*"$CR"*) die "$1: значение должно быть одной строкой" ;; esac
+        _val=$(printf '%s' "$2" | sed 's/[\\|&]/\\&/g')
+        sed -i "s|^$1=.*|$1=$_val|" .env.new
+    }
     set_env SEKVYR_ADMIN_PASSWORD "$ADMIN_PW"
     set_env SEKVYR_JWT_SECRET "$(openssl rand -hex 32)"
     set_env SEKVYR_DB_PASSWORD "$(openssl rand -hex 24)"

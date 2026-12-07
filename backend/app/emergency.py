@@ -122,6 +122,13 @@ def counts(snapshot: dict) -> tuple[int, int, int]:
     return len(snapshot["projects"]), envs, values
 
 
+# Архив хранит все значения открытым текстом под паролем, который придумал
+# человек, и подбирать его будут офлайн. Поэтому scrypt здесь вчетверо дороже,
+# чем у бэкапа со случайным паролем: 2^17 - это 128 МиБ на каждую попытку.
+# Параметры пишутся в заголовок, старые архивы открываются как раньше.
+ARCHIVE_SCRYPT_N = 1 << 17
+
+
 def pack(snapshot: dict, password: str, *, note: str = "") -> bytes:
     """Запечатывает снимок паролем. Возвращает готовый файл целиком.
 
@@ -131,5 +138,5 @@ def pack(snapshot: dict, password: str, *, note: str = "") -> bytes:
     """
     plain = json.dumps(snapshot, ensure_ascii=False, indent=1).encode()
     out = io.BytesIO()
-    sealedfile.seal(io.BytesIO(plain), out, password=password, note=note, kind=KIND)
+    sealedfile.seal(io.BytesIO(plain), out, password=password, note=note, kind=KIND, n=ARCHIVE_SCRYPT_N)
     return out.getvalue()

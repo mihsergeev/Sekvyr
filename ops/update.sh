@@ -236,7 +236,7 @@ panel_image_config() {
 
 # Образы новой версии берем до бэкапа и до checkout. Раньше их скачивал up,
 # когда код уже стоял на новой метке, а в .env был новый SEKVYR_IMAGE_TAG:
-# без доступа к ghcr.io или с выпуском, который CI еще собирает, обновление
+# без доступа к ghcr.io или с выпуском, образы которого еще не опубликованы, обновление
 # обрывалось на полпути, и следующий же docker compose up искал образы,
 # которых нет. Теперь такой сбой не меняет ничего.
 OLD_TAG=""
@@ -267,8 +267,8 @@ if [ "$GHCR" = "1" ]; then
     if ! dc_tag "$NEW_TAG" pull backend frontend; then
         msg "✗ образы $REF не скачались. Ничего не изменено: панель работает на прежней версии ($WAS)." \
             "✗ the $REF images could not be pulled. Nothing was changed: the panel runs the previous version ($WAS)." >&2
-        msg "  Проверьте, что сервер достает до ghcr.io. Образы нового выпуска появляются там через несколько минут после метки." \
-            "  Check that the server reaches ghcr.io. The images of a new release appear there a few minutes after its tag." >&2
+        msg "  Проверьте, что сервер достает до ghcr.io. Образы выпуска появляются там не вместе с меткой, а после проверки и публикации выпуска (docs/panel-rc.md)." \
+            "  Check that the server reaches ghcr.io. The release images appear there not with the tag but once the release is reviewed and published (docs/panel-rc.md)." >&2
         exit 1
     fi
 fi
@@ -280,10 +280,14 @@ msg "→ бэкап перед обновлением" "→ backup before the up
 }
 # 75 - идет другой бэкап (ночной по расписанию). Ждем его и делаем свой:
 # миграциям нужен дамп, снятый прямо перед ними.
+# Путь к снятому файлу backup.sh пишет в BACKUP_RESULT: он нужен в подсказке
+# об откате, если новая версия не поднимется.
+BACKUP_RESULT="$(mktemp)"
+trap 'rm -f "$SEKVYR_UPDATE_COPY" "$BACKUP_RESULT"' EXIT
 tries=0
 while :; do
     rc=0
-    SEKVYR_APP="$APP" ops/backup.sh || rc=$?
+    SEKVYR_APP="$APP" SEKVYR_BACKUP_RESULT="$BACKUP_RESULT" ops/backup.sh || rc=$?
     [ "$rc" = "0" ] && break
     if [ "$rc" = "75" ] && [ $tries -lt 60 ]; then
         [ $tries = 0 ] && msg "  идет другой бэкап, жду его окончания" "  another backup is running, waiting for it to finish"
@@ -294,6 +298,8 @@ while :; do
     msg "✗ бэкап не сделан — обновление отменено" "✗ the backup failed, the update is cancelled" >&2
     exit 1
 done
+# backup.sh прежней версии файла не называет: тогда подсказка говорит общими словами.
+BACKUP_FILE="$(head -n 1 "$BACKUP_RESULT" 2>/dev/null || true)"
 
 if [ "$GHCR" = "1" ]; then
     PREVIOUS_COMMIT="$(git rev-parse HEAD)"
@@ -401,4 +407,25 @@ done
 
 msg "✗ панель не ответила за три минуты. Журнал: $DC logs --tail=80 backend" \
     "✗ the panel did not answer within three minutes. Log: $DC logs --tail=80 backend" >&2
+# Миграции могли уже пройти: прежний код на новой схеме не поднимется, и
+# откат - это код, метка образов и база вместе. Сначала код и метка, потом
+# restore.sh: он перезапускает бэкенд, и новый перевел бы базу снова.
+if [ "$SAME" != "1" ]; then
+    if [ "$GHCR" = "1" ]; then
+        msg "  В .env уже новая метка образов: SEKVYR_IMAGE_TAG=$NEW_TAG (была ${OLD_TAG:-latest})." \
+            "  .env already has the new image tag: SEKVYR_IMAGE_TAG=$NEW_TAG (it was ${OLD_TAG:-latest})." >&2
+        UNDO_RU="git checkout --detach $WAS, SEKVYR_IMAGE_TAG=${OLD_TAG:-latest} в .env, $DC up -d"
+        UNDO_EN="git checkout --detach $WAS, SEKVYR_IMAGE_TAG=${OLD_TAG:-latest} in .env, $DC up -d"
+    else
+        UNDO_RU="git checkout $WAS, $DC up -d --build"
+        UNDO_EN="git checkout $WAS, $DC up -d --build"
+    fi
+    if [ -n "$BACKUP_FILE" ]; then
+        msg "  Вернуть прежнее состояние целиком: $UNDO_RU, затем ops/restore.sh $BACKUP_FILE (бэкап, снятый перед обновлением)." \
+            "  To return to the previous state entirely: $UNDO_EN, then ops/restore.sh $BACKUP_FILE (the backup taken before the update)." >&2
+    else
+        msg "  Вернуть прежнее состояние целиком: $UNDO_RU, затем ops/restore.sh с бэкапом, снятым перед обновлением (самый свежий в каталоге бэкапов)." \
+            "  To return to the previous state entirely: $UNDO_EN, then ops/restore.sh with the backup taken before the update (the newest one in the backup directory)." >&2
+    fi
+fi
 exit 1

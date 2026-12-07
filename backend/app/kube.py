@@ -59,6 +59,24 @@ def load_keys(jwks_text: str) -> dict[str, PyJWK]:
     return keys
 
 
+def public_keys(keys: dict[str, PyJWK]) -> set[bytes]:
+    """Открытые половины ключей в каноническом виде - чтобы сравнивать
+    ключи двух записей независимо от того, как записан их JWKS."""
+    from cryptography.hazmat.primitives import serialization
+
+    out: set[bytes] = set()
+    for key in keys.values():
+        public = getattr(key.key, "public_key", None)
+        material = public() if callable(public) else key.key
+        try:
+            out.add(material.public_bytes(
+                serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+            ))
+        except Exception:  # noqa: BLE001 - необычный ключ просто не сравниваем
+            continue
+    return out
+
+
 def verify(token: str, *, jwks_text: str, issuer: str, audience: str) -> tuple[str, str]:
     """Проверяет токен и возвращает (namespace, serviceaccount).
 

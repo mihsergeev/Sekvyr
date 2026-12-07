@@ -84,6 +84,10 @@ const EN: Record<string, string> = {
   'Сессия при этом не закончилась: когда панель ответит, работа продолжится с того же места.':
     'Your session has not ended: once the panel answers, you continue where you left off.',
   Повторить: 'Try again',
+  'Переход по панели': 'Quick navigation',
+  'Панель отказала во входе': 'The panel refused to let you in',
+  'Можно выйти и войти под другой учётной записью или с разрешённого адреса.':
+    'You can sign out and sign in with another account or from an allowed address.',
   Тема: 'Theme',
   'Запомнить ключ на сервере': 'Remember the key on the server',
   'Забыть ключ': 'Forget the key',
@@ -798,6 +802,10 @@ const EN: Record<string, string> = {
     'Owners and admins can access every project. Other roles need permissions from Access.',
   'Выдать доступ': 'Grant access',
   'Запереть панель?': 'Lock the panel?',
+  'Значения перестанут читаться и отдаваться серверам. Ключ сохранён на сервере, поэтому после перезапуска панель отопрётся сама. Чтобы она осталась запертой, владелец убирает сохранённый ключ.':
+    'Values will no longer be read or served to servers. The key is saved on the server, so the panel unseals itself after a restart. To keep it sealed, the owner removes the saved key.',
+  'Ключи окружений при этом не меняются. Если прежний ключ мог утечь, смените ещё ключ каждого окружения: иначе старый бэкап с прежним ключом открывает и новые.':
+    'Environment keys stay the same. If the old key may have leaked, also rotate the key of every environment: otherwise an old backup with the old key opens the new ones too.',
   'Значения перестанут читаться и отдаваться серверам, пока панель не отопрут снова.':
     'Values will not be readable or served to servers until the panel is unlocked again.',
   'Забыть ключ на сервере?': 'Forget the key on the server?',

@@ -46,7 +46,7 @@ export function AboutModal({
 
   return (
     <div className="modal-backdrop">
-      <div className="card modal about-modal">
+      <div className="card modal about-modal" role="dialog" aria-modal="true" aria-label={t('О панели Sekvyr')}>
         <div className="about-top">
           <h3>{t('О панели Sekvyr')}</h3>
           <button className="ghost" onClick={onClose}>

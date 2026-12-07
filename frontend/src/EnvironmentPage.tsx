@@ -220,6 +220,45 @@ export function EnvironmentPage({
   // Кто забирает это окружение: сервер с агентом или сборка.
   const [servers, setServers] = useState<Machine[]>([])
   const [opened, setOpened] = useState<Record<string, Opened>>({})
+  // Значение не висит на экране вечно: у каждой открытой строки свой таймер
+  // скрытия. Раньше таймер ставился один раз при показе и не снимался: строка,
+  // открытая заново через 40 с, закрывалась через 5 с старым таймером, а
+  // черновик, который вернули к исходному, не скрывался уже никогда (как и
+  // строка после сохранения). Теперь таймер идет, пока в строке нет своей
+  // правки, и перезапускается, когда правка исчезла. Начатую правку таймер не
+  // трогает: потерять набранное хуже, чем оставить строку открытой.
+  const hideTimers = useRef(new Map<string, number>())
+  const clearHide = useCallback((id: string) => {
+    window.clearTimeout(hideTimers.current.get(id))
+    hideTimers.current.delete(id)
+  }, [])
+  useEffect(() => {
+    const timers = hideTimers.current
+    for (const id of timers.keys()) {
+      const row = opened[id]
+      if (!row || row.draft !== row.value) clearHide(id)
+    }
+    for (const [id, row] of Object.entries(opened)) {
+      if (row.draft !== row.value || timers.has(id)) continue
+      timers.set(
+        id,
+        window.setTimeout(() => {
+          timers.delete(id)
+          setOpened((prev) => {
+            const cur = prev[id]
+            if (!cur || cur.draft !== cur.value) return prev
+            const next = { ...prev }
+            delete next[id]
+            return next
+          })
+        }, HIDE_AFTER_MS),
+      )
+    }
+  }, [opened, clearHide])
+  useEffect(() => () => {
+    for (const timer of hideTimers.current.values()) window.clearTimeout(timer)
+    hideTimers.current.clear()
+  }, [])
   // Набранное в строке списка переход по разделам тоже не выбрасывает молча,
   // как и правку в окне.
   const drafting = Object.values(opened).some((row) => row.draft !== row.value)
@@ -630,6 +669,9 @@ export function EnvironmentPage({
       // вкладка, и только пока в ней есть ключ проекта.
       const value = await incoming(res.value)
       current()
+      // Свежий показ - полный срок: старый таймер строки, если остался, снят.
+      // Новый ставит эффект над opened.
+      clearHide(id)
       setOpened((prev) => ({
         ...prev,
         [id]: {
@@ -641,17 +683,6 @@ export function EnvironmentPage({
         },
       }))
       setError('')
-      // Значение не висит на экране вечно. Начатую правку таймер не трогает:
-      // потерять набранное хуже, чем оставить строку открытой.
-      window.setTimeout(() => {
-        setOpened((prev) => {
-          const cur = prev[id]
-          if (!cur || cur.draft !== cur.value) return prev
-          const next = { ...prev }
-          delete next[id]
-          return next
-        })
-      }, HIDE_AFTER_MS)
     } catch (e) {
       if (e instanceof DOMException && e.name === 'AbortError') return
       setError(e instanceof Error ? e.message : String(e))
@@ -717,6 +748,7 @@ export function EnvironmentPage({
   }
 
   function hide(id: string) {
+    clearHide(id)
     setOpened((prev) => {
       const next = { ...prev }
       delete next[id]

@@ -78,7 +78,7 @@ export function TwoFactorModal({
 
   return (
     <div className="modal-backdrop">
-      <div className="card modal stack">
+      <div className="card modal stack" role="dialog" aria-modal="true" aria-label={t('Двухфакторная аутентификация')}>
         <h3>{t('Двухфакторная аутентификация')}</h3>
         {error && <p className="form-error">{error}</p>}
 

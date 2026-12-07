@@ -75,17 +75,34 @@ def _account_key(username: str) -> str:
     return "user:" + hashlib.sha256(username.lower().encode()).hexdigest()[:40]
 
 
+def _unknown_login(username: str) -> str:
+    """Метка для логина, которого в панели нет.
+
+    В поле логина по ошибке вводят и пароль, а журнал читают все ответственные
+    и уходит он наружу. Отпечаток короткий: связать попытки одного имени
+    хватает, восстановить само имя - нет.
+    """
+    return "?" + hashlib.sha256(username.encode()).hexdigest()[:8]
+
+
 async def _login_failed(
-    session, attempt: ratelimit.Attempt, username: str, ip: str, detail: str = ""
+    session,
+    attempt: ratelimit.Attempt,
+    username: str,
+    ip: str,
+    detail: str = "",
+    *,
+    known: bool = True,
 ) -> None:
     # Неудача с адреса уже в счете: попытка записана до проверки пароля.
     locked_now = attempt.closes
     account_now = await ratelimit.record_failure(
         session, _account_key(username), limit=ACCOUNT_ALERT
     )
+    label = username if known else _unknown_login(username)
     await audit.record(
         session,
-        actor=username,
+        actor=label,
         action="login_failed",
         ip=ip,
         detail="порог попыток достигнут" if locked_now else detail,
@@ -98,9 +115,9 @@ async def _login_failed(
         await alerts.notify(
             session,
             f"🚨 Sekvyr: вход с адреса {ip} заблокирован после серии неудачных "
-            f"попыток (последний логин — «{username}»)",
+            f"попыток (последний логин — «{label}»)",
         )
-    if account_now:
+    if account_now and known:
         await alerts.notify(
             session,
             f"🚨 Sekvyr: к учетной записи «{username}» подбирают пароль: "
@@ -198,7 +215,7 @@ async def login(body: LoginIn, request: Request, session: SessionDep) -> TokenOu
     # работал бы подсказкой "пароль угадан".
     allowed_here = user is not None and machines.ip_allowed(user.allow_ips, ip)
     if user is None or user.disabled or not password_ok or not allowed_here:
-        await _login_failed(session, attempt, body.username, ip)
+        await _login_failed(session, attempt, body.username, ip, known=user is not None)
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Неверный логин или пароль")
 
     if user.totp_enabled:
@@ -272,6 +289,19 @@ async def _update_auth_state(session, user: User, *, revoke_sessions: bool = Tru
     if current is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Учётная запись изменилась — войдите снова")
     return current
+
+
+@router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
+async def logout(user: CurrentUser, session: SessionDep) -> None:
+    """Выход отзывает токен, а не только забывает его в браузере.
+
+    Токен живет 12 часов: копия, снятая с общего компьютера или из хранилища
+    вкладки, иначе работала бы и после выхода. Отдельного списка отозванных
+    токенов нет, поэтому выход завершает все сессии этой учетки - так же, как
+    смена пароля.
+    """
+    await _update_auth_state(session, user)
+    await session.commit()
 
 
 @router.post("/password", status_code=status.HTTP_204_NO_CONTENT)

@@ -305,7 +305,7 @@ export function ProjectSettingsModal({
 
   return (
     <div className="modal-backdrop">
-      <div className="card modal modal-wide stack">
+      <div className="card modal modal-wide stack" role="dialog" aria-modal="true" aria-label={t('Настройки проекта')}>
         <h3>{t('Настройки проекта')}</h3>
         <p className="muted small mono">{project.slug}</p>
 

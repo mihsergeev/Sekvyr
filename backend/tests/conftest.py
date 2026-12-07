@@ -110,6 +110,11 @@ async def client(tmp_path, monkeypatch, request, _pg_template) -> AsyncIterator[
     from app.main import create_app
 
     app = create_app()
+    # Потолок журнала на отказы неизвестным машинам живет в процессе, а не в
+    # базе: без сброса тесты в конце прогона упирались бы в чужие отказы.
+    from app.api import machine as machine_api
+
+    machine_api._UNKNOWN_DENIALS.reset()
     if not PG:
         async with app.state.engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)

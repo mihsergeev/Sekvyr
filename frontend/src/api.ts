@@ -147,7 +147,9 @@ function sessionGone(status: number, sent: string | null) {
 async function reach(path: string, init: RequestInit, session?: ReturnType<typeof sessionStamp>): Promise<Response> {
   if (session) requireCurrentSession(session)
   try {
-    return await fetch(path, init)
+    // Ответы API несут открытые значения секретов: браузер не должен класть
+    // их в свой кэш. Явно заданный режим кэша вызывающего сохраняем.
+    return await fetch(path, { cache: 'no-store', ...init })
   } catch (e) {
     if (session) requireCurrentSession(session)
     // Отмену запроса не переименовываем: ее ждет тот, кто отменял.
@@ -233,9 +235,10 @@ export const saveBranding = (body: {
 
 export const resetBranding = () => api<Branding>('/api/branding/reset', { method: 'POST' })
 
-/** Версия агента, которую панель раздает нодам. Пусто - версия не подписана. */
+/** Версия агента, которую панель раздает нодам. Пусто - версия не подписана.
+ *  Путь машинный и публичный: токен человека туда не отправляем. */
 export const agentLatest = () =>
-  api<{ version: string }>('/api/v1/machine/agent/manifest')
+  api<{ version: string }>('/api/v1/machine/agent/manifest', { publicRequest: true })
     .then((m) => m.version)
     .catch(() => '')
 
@@ -252,6 +255,25 @@ export type Me = {
 }
 
 export const me = () => api<Me>('/api/auth/me')
+
+/** Отозвать токен на сервере (гасит все сессии учетки). "По возможности":
+ *  локальный выход не ждет ответа, а сеть, 401 и прочие отказы молча
+ *  глотаем. Токен передаем явно и запрос идет мимо api(): к этому моменту
+ *  локально токена уже нет, а 401 не должен снова поднимать конец сессии. */
+export function revokeToken(token: string | null) {
+  if (!token) return
+  try {
+    Promise.resolve(fetch('/api/auth/logout', {
+      method: 'POST',
+      cache: 'no-store',
+      // Запрос должен уйти, даже если вкладку сейчас закрывают
+      keepalive: true,
+      headers: { Authorization: `Bearer ${token}` },
+    })).catch(() => {})
+  } catch {
+    // fetch может упасть и синхронно - выход от этого не зависит
+  }
+}
 
 export const login = (username: string, password: string, otp = '') =>
   api<{ access_token: string }>('/api/auth/login', {

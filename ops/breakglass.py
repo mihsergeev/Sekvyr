@@ -99,6 +99,11 @@ SCRYPT_P = 1
 KEY_SIZE = 32
 NONCE_PREFIX = 8
 LENGTH = 4
+# Заголовок читается до проверки целостности: без пределов подсунутый файл
+# занимал бы при открытии гигабайты памяти и минуты процессора.
+SCRYPT_N_RANGE = (1 << 14, 1 << 20)
+MAX_SEALED_CHUNK = 1 << 24
+TAG = 16
 
 
 class SealedError(Exception):
@@ -133,12 +138,24 @@ def unseal(src: BinaryIO, dst: BinaryIO, password: str) -> dict:
                 "the file is not sealed with a password: only the panel opens such files",
             )
         )
+    try:
+        n, r, p = int(head["n"]), int(head["r"]), int(head["p"])
+        limit = int(head.get("chunk", CHUNK)) + TAG
+    except (KeyError, TypeError, ValueError):
+        raise SealedError(t("заголовок файла не разобрался", "the file header is malformed")) from None
+    low, high = SCRYPT_N_RANGE
+    if not (low <= n <= high and n & (n - 1) == 0 and r == SCRYPT_R and p == SCRYPT_P) or not (
+        TAG < limit <= MAX_SEALED_CHUNK + TAG
+    ):
+        raise SealedError(
+            t("параметры в заголовке файла вне допустимых", "the file header parameters are out of range")
+        )
     secret = Scrypt(
         salt=bytes.fromhex(head["salt"]),
         length=KEY_SIZE,
-        n=int(head["n"]),
-        r=int(head["r"]),
-        p=int(head["p"]),
+        n=n,
+        r=r,
+        p=p,
     ).derive(password.encode())
 
     aes = AESGCM(secret)
@@ -155,6 +172,10 @@ def unseal(src: BinaryIO, dst: BinaryIO, password: str) -> dict:
                 )
             )
         size = struct.unpack(">I", raw)[0]
+        if size > limit:
+            raise SealedError(
+                t("кусок длиннее, чем позволяет заголовок", "a chunk is longer than the header allows")
+            )
         blob = src.read(size)
         if len(blob) != size:
             raise SealedError(
@@ -593,6 +614,9 @@ def cmd_open(args) -> None:
             # Открытый файл создаем сразу с правами 0600: содержимое дампа не
             # должно даже на секунду оказаться читаемым всем.
             fd = os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            # Права у O_CREAT действуют только для нового файла: существующий
+            # (например, 0644) сохранил бы свои.
+            os.fchmod(fd, 0o600)
             with os.fdopen(fd, "wb") as dst:
                 head = unseal(src, dst, password)
     note = head.get("note") or head.get("kind") or ""

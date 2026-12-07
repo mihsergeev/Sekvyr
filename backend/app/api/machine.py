@@ -17,6 +17,7 @@
 поздно не удержится.
 """
 
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -218,7 +219,9 @@ async def _machine_by_basic(session: SessionDep, encoded: str, ip: str) -> Machi
         raw = ""
     client_id, _, secret = raw.partition(":")
     machine = None
-    if client_id:
+    # Нулевой символ Postgres в запросе не принимает: вместо отказа с записью в
+    # журнал выходил 400 без следа. Такого client_id не бывает - сразу мимо.
+    if client_id and "\x00" not in client_id:
         machine = await session.scalar(
             select(MachineIdentity).where(MachineIdentity.client_id == client_id)
         )
@@ -281,13 +284,16 @@ async def _deny(
     await ratelimit.record_failure(session, key)
     # Одинаковый ответ на "нет такой личности", "неверный секрет" и "не тот
     # адрес": разница подсказывала бы, какой из трех параметров угадан.
-    await audit.record(
-        session,
-        actor=f"machine:{_plain(label, 64)}",
-        action="machine_denied",
-        target=target,
-        ip=ip,
-    )
+    write, skipped = _UNKNOWN_DENIALS.take(datetime.now(timezone.utc))
+    if write:
+        await audit.record(
+            session,
+            actor=f"machine:{_plain(label, 64)}",
+            action="machine_denied",
+            target=target,
+            detail=_skipped_detail(skipped),
+            ip=ip,
+        )
     await session.commit()
     raise HTTPException(status.HTTP_401_UNAUTHORIZED, message)
 
@@ -304,7 +310,9 @@ async def _machine_by_kubernetes(
     (`kubernetes/serviceaccount`) одинаков у всех, и выбрать "тот самый" по
     заголовку токена нельзя.
     """
-    clusters = list(await session.scalars(select(Cluster).where(Cluster.disabled.is_(False))))
+    clusters = list(await session.scalars(
+        select(Cluster).where(Cluster.disabled.is_(False)).order_by(Cluster.id)
+    ))
     for cluster in clusters:
         trust = (cluster.jwks, cluster.issuer, cluster.audience, cluster.disabled)
         try:
@@ -414,7 +422,7 @@ async def issue_token(
     if body.kubernetes_token:
         machine, ok = await _machine_by_kubernetes(session, body.kubernetes_token, ip)
     elif body.client_id:
-        machine = await session.scalar(
+        machine = None if "\x00" in body.client_id else await session.scalar(
             select(MachineIdentity).where(MachineIdentity.client_id == body.client_id)
         )
         ok = (
@@ -456,6 +464,46 @@ _DENIED_LOGGED: dict[tuple[int, int], datetime] = {}
 DENIED_QUIET = timedelta(hours=1)
 # То же для отказа во входе известной машине (см. _deny).
 _REFUSED_LOGGED: dict[tuple[str, str], datetime] = {}
+
+
+class _AuditBudget:
+    """Сколько строк журнала дают отказы тем, кого панель не знает.
+
+    Лимитер считает отказы по адресу (у IPv6 по сети /64), а сетей /64 у
+    одного владельца /48 - десятки тысяч: каждая получила бы свои строки, и
+    журнал рос бы без конца, а все действия панели ждали бы его общей
+    блокировки. Поверх лимитера - общий потолок на процесс; что не влезло,
+    сводится в одну строку со счетчиком, когда окно откроется снова.
+    """
+
+    def __init__(self, limit: int, window: timedelta) -> None:
+        self.limit = limit
+        self.window = window
+        self.reset()
+
+    def reset(self) -> None:
+        self.started: datetime | None = None
+        self.written = 0
+        self.skipped = 0
+
+    def take(self, now: datetime) -> tuple[bool, int]:
+        """(писать ли строку, сколько отказов перед ней не записано)."""
+        if self.started is None or now - self.started >= self.window:
+            self.started, self.written = now, 0
+        if self.written >= self.limit:
+            self.skipped += 1
+            return False, 0
+        self.written += 1
+        skipped, self.skipped = self.skipped, 0
+        return True, skipped
+
+
+UNKNOWN_DENIALS_PER_WINDOW = 60
+_UNKNOWN_DENIALS = _AuditBudget(UNKNOWN_DENIALS_PER_WINDOW, timedelta(minutes=10))
+
+
+def _skipped_detail(skipped: int) -> str:
+    return f"до этого не записано отказов: {skipped}" if skipped else ""
 
 
 async def _resolve(
@@ -1033,14 +1081,18 @@ async def enroll(body: EnrollIn, request: Request, session: SessionDep) -> Enrol
         usable = claimed.rowcount == 1
     if not usable:
         await ratelimit.record_failure(session, key)
-        await audit.record(
-            session,
-            actor="machine:?",
-            action="machine_enroll_denied",
-            target=_plain(body.hostname, 120),
-            detail=refused,
-            ip=ip,
-        )
+        # Отказ по настоящему токену пишется всегда, по выдуманному - в
+        # пределах общего потолка: иначе журнал засыпали бы без токена вовсе.
+        write, skipped = (True, 0) if found is not None else _UNKNOWN_DENIALS.take(now)
+        if write:
+            await audit.record(
+                session,
+                actor="machine:?",
+                action="machine_enroll_denied",
+                target=_plain(body.hostname, 120),
+                detail=refused or _skipped_detail(skipped),
+                ip=ip,
+            )
         await session.commit()
         raise HTTPException(
             status.HTTP_401_UNAUTHORIZED, "Токен подключения недействителен или уже использован"
@@ -1124,6 +1176,31 @@ def _manifest() -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+# Хеш бинаря по (путь, размер, mtime, inode). Маршрут открыт без токена, а
+# чтение и хеш десятков мегабайт на каждый запрос в цикле событий позволяли
+# любому снаружи остановить панель серией оборванных запросов.
+_AGENT_SHA: dict[str, tuple[tuple[int, int, int], str]] = {}
+
+
+def _sha256_of(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+async def _file_sha256(path: Path) -> str:
+    st = path.stat()
+    stamp = (st.st_size, st.st_mtime_ns, st.st_ino)
+    cached = _AGENT_SHA.get(str(path))
+    if cached and cached[0] == stamp:
+        return cached[1]
+    value = await asyncio.to_thread(_sha256_of, path)
+    _AGENT_SHA[str(path)] = (stamp, value)
+    return value
+
+
 @router.get("/agent/manifest")
 async def agent_manifest() -> dict:
     """Подписанное описание версии: что за версия и какие у бинарей хеши.
@@ -1148,7 +1225,7 @@ async def download_agent(arch: str = Query(default="amd64", max_length=16)) -> F
     # образе лежит не тот бинарь, - и отдавать его нодам нельзя: они все равно
     # его отвергнут, но узнать об этом лучше здесь и сразу.
     expected = _manifest().get("files", {}).get(arch, {}).get("sha256", "")
-    if expected and hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+    if expected and await _file_sha256(path) != expected:
         raise HTTPException(
             status.HTTP_500_INTERNAL_SERVER_ERROR,
             "Бинарь агента не совпадает с подписанным описанием",
@@ -1165,7 +1242,16 @@ async def install_script(request: Request) -> PlainTextResponse:
     if not path.exists():
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Скрипт не собран в этом образе")
     text = path.read_text(encoding="utf-8")
-    panel = get_settings().panel_url or str(request.base_url).rstrip("/")
+    panel = machines.panel_address(get_settings().panel_url, str(request.base_url))
+    if panel is None:
+        # Скрипт читает sh, а не агент: отказ - тоже скрипт, который
+        # объясняет причину и выходит с ошибкой.
+        return PlainTextResponse(
+            "echo 'Sekvyr: задайте адрес панели в SEKVYR_PANEL_URL на сервере панели' >&2\n"
+            "echo 'Sekvyr: set the panel address in SEKVYR_PANEL_URL on the panel server' >&2\n"
+            "exit 1\n",
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
     # Подставляем адрес панели, чтобы команду можно было копировать целиком.
     text = text.replace('PANEL="${SEKVYR_URL:-}"', f'PANEL="${{SEKVYR_URL:-{panel}}}"', 1)
     return PlainTextResponse(text, media_type="text/x-shellscript")

@@ -14,6 +14,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException, Request, Response, status
@@ -243,7 +245,9 @@ async def emergency_archive(
 
     snapshot = await emergency.collect(session, box)
     projects, envs, values = emergency.counts(snapshot)
-    blob = emergency.pack(snapshot, body.password, note=body.note)
+    # scrypt архива занимает сотни миллисекунд и 128 МиБ: в цикле событий
+    # он остановил бы на это время всю панель.
+    blob = await asyncio.to_thread(emergency.pack, snapshot, body.password, note=body.note)
 
     detail = f"проектов {projects}, окружений {envs}, значений {values}"
     await audit.record(

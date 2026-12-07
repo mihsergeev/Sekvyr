@@ -10,8 +10,10 @@
 #   - сама панель говорит, что её канал оповещений сломан (alerts_ok=0).
 # Сменилась проблема (запертая панель замолчала) - сообщает снова.
 #
-# Реквизиты берет из того же пульса, поэтому достучится и тогда, когда панель с
-# базой уже не отвечают.
+# Реквизиты берет из того же пульса, а когда пульса нет вовсе - из своей копии
+# канала с последнего прочитанного пульса (watchdog.channel рядом с
+# watchdog.state). Поэтому достучится и тогда, когда панель с базой уже не
+# отвечают.
 #
 # Расписание запускает скрипт прямо из каталога панели, quickstart ставит так:
 #   echo '*/5 * * * * root /opt/sekvyr/ops/panel-watchdog.sh' > /etc/cron.d/sekvyr-watchdog
@@ -46,6 +48,10 @@ pick_lang
 
 HB="${SEKVYR_HEARTBEAT:-$APP/data/heartbeat}"
 STATE="${SEKVYR_WATCHDOG_STATE:-$APP/data/watchdog.state}"
+# Последний известный канал оповещений, рядом с состоянием. Когда пульса нет
+# совсем, реквизитов в нем тоже нет: без этой копии сторож молчал как раз
+# тогда, когда панель умерла.
+CHANNEL="$(dirname "$STATE")/watchdog.channel"
 MAX_AGE="${SEKVYR_HB_MAX_AGE:-600}"
 # Проверок подряд с проблемой до тревоги: перезапуск при обновлении не должен
 # будить людей, а настоящая поломка живет дольше двух проверок.
@@ -61,6 +67,7 @@ _st_dir="$(dirname "$STATE")"
 if { [ -d "$_hb_dir" ] && [ ! -x "$_hb_dir" ]; } \
     || { [ -e "$HB" ] && [ ! -r "$HB" ]; } \
     || { [ -e "$STATE" ] && { [ ! -r "$STATE" ] || [ ! -w "$STATE" ]; }; } \
+    || { [ -e "$CHANNEL" ] && [ ! -r "$CHANNEL" ]; } \
     || { [ ! -e "$STATE" ] && [ -d "$_st_dir" ] && [ ! -w "$_st_dir" ]; }; then
     msg "сторожу из-под $(id -un) не прочесть пульс $HB или не записать $STATE: запустите его от root (sudo $APP/ops/panel-watchdog.sh)" \
         "the watchdog running as $(id -un) cannot read the heartbeat $HB or write $STATE: run it as root (sudo $APP/ops/panel-watchdog.sh)" >&2
@@ -69,6 +76,16 @@ fi
 
 HB_CONTENT=$(read_host_state "$HB") || HB_CONTENT=''
 val() { heartbeat_field "$HB_CONTENT" "$1"; }
+
+# Канал берется из пульса, а без пульса - из копии, снятой с прошлого пульса.
+# Копия в формате пульса, её понимает тот же send_host_alert.
+if [ -n "$HB_CONTENT" ]; then
+    ALERT_FROM="$(for _k in panel tg_token tg_chat tg_api webhook; do
+        _v=$(val "$_k"); [ -n "$_v" ] && printf '%s=%s\n' "$_k" "$_v"
+    done)"
+else
+    ALERT_FROM=$(read_host_state "$CHANNEL") || ALERT_FROM=''
+fi
 
 problem=""
 kind=""
@@ -92,7 +109,7 @@ else
     fi
 fi
 
-panel=$(val panel); [ -z "$panel" ] && panel="$(hostname)"
+panel=$(heartbeat_field "$ALERT_FROM" panel); [ -z "$panel" ] && panel="$(hostname)"
 tag="🚑 Sekvyr [$panel]"
 
 # Состояние: первая строка - сообщали ли уже (ok|problem), вторая - счетчик,
@@ -126,7 +143,7 @@ if [ -n "$problem" ]; then
     fi
     seen="$kind"
     if [ "$strikes" -ge "$STRIKES" ] && { [ "$alerted" != "problem" ] || [ "$kind" != "$told" ]; } &&
-        send_host_alert "$HB_CONTENT" "$tag: $problem"; then
+        send_host_alert "$ALERT_FROM" "$tag: $problem"; then
         alerted=problem
         told="$kind"
     fi
@@ -134,7 +151,7 @@ else
     strikes=0
     seen=""
     if [ "$alerted" = "problem" ] &&
-        send_host_alert "$HB_CONTENT" "$(msg "✅ Sekvyr [$panel]: панель снова в норме" "✅ Sekvyr [$panel]: the panel is back to normal")"; then
+        send_host_alert "$ALERT_FROM" "$(msg "✅ Sekvyr [$panel]: панель снова в норме" "✅ Sekvyr [$panel]: the panel is back to normal")"; then
         alerted=ok
         told=""
     fi
@@ -142,3 +159,9 @@ fi
 
 mkdir -p "$(dirname "$STATE")" || exit 2
 printf '%s\n%s\n%s\n%s\n' "$alerted" "$strikes" "$seen" "$told" | write_host_state "$STATE" 077
+# Копию канала обновляем с каждого прочитанного пульса, и пустым каналом тоже:
+# выключенные в панели оповещения не должны продолжать уходить из копии. В ней
+# токен Telegram, поэтому 0600, как и сам пульс, на который она похожа.
+if [ -n "$HB_CONTENT" ] && [ "$(read_host_state "$CHANNEL" || true)" != "$ALERT_FROM" ]; then
+    printf '%s\n' "$ALERT_FROM" | write_host_state "$CHANNEL" 077
+fi

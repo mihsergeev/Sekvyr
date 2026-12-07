@@ -120,6 +120,8 @@ const EXACT: Record<string, string> = {
     'A cluster identity has no secret: it logs in with a ServiceAccount token',
   'Окружение не найдено': 'Environment not found',
   'Кластер не найден': 'Cluster not found',
+  'Задайте адрес панели в SEKVYR_PANEL_URL: адрес из запроса не подходит для команды установки':
+    'Set the panel address in SEKVYR_PANEL_URL: the address from the request is not fit for an install command',
   'Учетные данные этой машины открывают окружение, которое вам не выдано: распоряжаться ими может тот, кто сам читает это окружение, или владелец':
     'The credentials of this machine open an environment you have not been granted: only someone who can read that environment, or the panel owner, can manage them',
   'в ключах кластера нет ни одного пригодного': 'the cluster keys contain no usable key',
@@ -318,6 +320,12 @@ const EXACT: Record<string, string> = {
   'значения шифруются в браузере, сервер их не видит':
     'values are encrypted in the browser, the server does not see them',
   'файл .env': '.env file',
+  'снимок e2e2': 'e2e2 snapshot',
+  'кусок длиннее, чем позволяет заголовок': 'a chunk is longer than the header allows',
+  'параметры scrypt в заголовке вне допустимых': 'the scrypt parameters in the header are out of range',
+  'параметры scrypt в заголовке не разобрались': 'the scrypt parameters in the header are malformed',
+  'размер куска в заголовке вне допустимого': 'the chunk size in the header is out of range',
+  'размер куска в заголовке не число': 'the chunk size in the header is not a number',
   доставлено: 'delivered',
   'вместе с окружениями, ключами и историей': 'with its environments, keys and history',
   'снято переопределение': 'override removed',
@@ -430,6 +438,7 @@ const TEMPLATES: [string, string][] = [
   ['строка без «=»: {}', 'a line without "=": {0}'],
   ['пустое имя переменной: {}', 'an empty variable name: {0}'],
   ['незакрытая кавычка: {}', 'an unclosed quote: {0}'],
+  ['Эти ключи уже принадлежат кластеру «{}»', 'These keys already belong to the cluster "{0}"'],
   ['имя «{}» не резолвится: {}', 'the name "{0}" does not resolve: {1}'],
   ['имя «{}» не резолвится', 'the name "{0}" does not resolve'],
   ['имя «{}» указывает на внутренний адрес {}', 'the name "{0}" points to an internal address {1}'],
@@ -438,6 +447,7 @@ const TEMPLATES: [string, string][] = [
   // журнал
   ['{}, повторных чтений с прошлой записи: {}', '{0}, repeated reads since the last entry: {1}'],
   ['ключей: {}', 'keys: {0}'],
+  ['до этого не записано отказов: {}', 'denials not recorded before this one: {0}'],
   ['на {} мин', 'for {0} min'],
   ['{}/{}: list, read · до {}', '{0}/{1}: list, read · until {2}'],
   ['{}/{} · до {}', '{0}/{1} · until {2}'],

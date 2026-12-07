@@ -285,6 +285,13 @@ async def create_user(
         ip=peer_ip(request),
     )
     await session.commit()
+    if user.role == roles.ADMIN:
+        # Учетка, пароль которой знает админ, переживает его понижение: о
+        # ней владелец должен узнать сразу, а не из журнала потом.
+        await alerts.notify(
+            session,
+            f"👤 Sekvyr: админ «{user.username}» создал учётную запись «{body.username}» (роль: {body.role})",
+        )
     return _out(created)
 
 
@@ -293,6 +300,10 @@ async def update_user(
     user_id: int, body: UserPatch, request: Request, user: MaintainerUser, session: SessionDep
 ) -> UserChangedOut:
     user = await _lock_actor(session, user, request)
+    # Иерархия - до блокировки цели: иначе младший, держа свою строку, ждал бы
+    # строку старшего, пока тот ждет его строку, чтобы понизить, и база
+    # обрывала бы одну из транзакций - то есть и само понижение.
+    _require_outranks(user, await _fetch(session, user_id))
     target = await _fetch(session, user_id, lock=True)
     _require_outranks(user, target)
     changing_role = body.role is not None and body.role != target.role
@@ -443,6 +454,10 @@ async def reset_totp(
     Второй фактор владельца снимает только аварийный сброс из .env.
     """
     user = await _lock_actor(session, user, request)
+    # Иерархия - до блокировки цели: иначе младший, держа свою строку, ждал бы
+    # строку старшего, пока тот ждет его строку, чтобы понизить, и база
+    # обрывала бы одну из транзакций - то есть и само понижение.
+    _require_outranks(user, await _fetch(session, user_id))
     target = await _fetch(session, user_id, lock=True)
     _require_outranks(user, target)
     if not target.totp_enabled:

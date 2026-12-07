@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import ipaddress
+import re
 import secrets
 from collections.abc import Iterable
 from datetime import datetime, timedelta, timezone
@@ -443,3 +444,18 @@ async def sees_anything(
         decide(policies, action, Scope(project_id=project_id, environment_id=env_id, path=path), now)
         for path in access.interesting_paths(policies, [])
     )
+
+
+# Адрес панели из запроса - только если он выглядит как адрес. Без
+# SEKVYR_PANEL_URL его берут из заголовка Host, а дальше он попадает в
+# install.sh и команду установки, которые выполняет root на ноде: кавычка или
+# $( ) в Host при кеширующем прокси перед панелью стали бы чужой командой.
+_PANEL_ADDRESS = re.compile(
+    r"https?://(?:[A-Za-z0-9](?:[A-Za-z0-9.-]{0,252})|\[[0-9A-Fa-f:.]{2,45}\])(?::[0-9]{1,5})?(?:/[A-Za-z0-9._~/-]*)?"
+)
+
+
+def panel_address(configured: str, base_url: str) -> str | None:
+    """Адрес панели для команд установки или None, если он сомнителен."""
+    panel = (configured or base_url).rstrip("/")
+    return panel if _PANEL_ADDRESS.fullmatch(panel) else None
