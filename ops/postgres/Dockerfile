@@ -6,7 +6,7 @@ RUN CGO_ENABLED=0 GOTOOLCHAIN=local go install -trimpath github.com/tianon/gosu@
 
 FROM postgres:18.7-alpine@sha256:ff64c9e3bdf8e2120107d3559de8db314e8305f7e38c5105903c6295876738ff
 # Apply stable fixes for the libraries bundled in the pinned base.
-RUN apk upgrade --no-cache libxml2
+RUN apk upgrade --no-cache libxml2 busybox ssl_client libcrypto3 libssl3
 COPY --from=gosu --chown=0:0 --chmod=0755 /go/bin/gosu /usr/local/bin/gosu
 RUN gosu nobody true
 

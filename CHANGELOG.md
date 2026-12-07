@@ -61,6 +61,8 @@ All notable changes to this project are documented here. The format is based on
   version does not answer.
 - quickstart escapes `|`, `&` and `\` in option values written to `.env`.
 - Upgrade every Alpine package in the frontend and agent images.
+- Upgrade busybox and OpenSSL in the PostgreSQL image for CVE-2026-140044,
+  CVE-2026-107494 and CVE-2026-124709.
 - With PostgreSQL, a machine client ID containing a NUL character got a 400
   without an audit entry instead of an ordinary refusal.
 
