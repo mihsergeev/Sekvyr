@@ -15,9 +15,10 @@ All notable changes to this project are documented here. The format is based on
 
 ### Upgrade notes
 
-- The 1.1.4 PostgreSQL image (patched busybox and OpenSSL, still PostgreSQL
-  18.7) can now be applied to a digest-pinned installation without restarting
-  the backend afterwards. Back up first, as for any upgrade.
+- The PostgreSQL image of this release has the busybox and OpenSSL fixes from
+  1.1.4 and is still PostgreSQL 18.7. A digest-pinned installation can move its
+  database to it without restarting the backend afterwards. Back up first, as
+  for any upgrade.
 
 ## [1.1.4] - 2026-12-07
 
