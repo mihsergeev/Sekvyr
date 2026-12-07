@@ -11,9 +11,10 @@ RUN npm run build
 # собран под работу от uid 101 и порт 8080.
 FROM ghcr.io/nginx/nginx-unprivileged:1.31.9-alpine@sha256:60214a103e6f38e953ff957f34b1f2e97a9db801ab2df3821da955d0fe6cadd6
 
-# Apply stable fixes for the libraries bundled in the pinned base.
+# Apply stable fixes for every package bundled in the pinned base. A fixed
+# list missed openssl and busybox, so fixes for them never reached the image.
 USER root
-RUN apk upgrade --no-cache brotli-libs curl libcurl libexpat libxml2 libxslt musl musl-utils zlib
+RUN apk upgrade --no-cache
 USER 101
 
 COPY nginx.conf /etc/nginx/conf.d/default.conf
