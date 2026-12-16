@@ -3144,6 +3144,26 @@ button.key-note-ok {
   .key-row .key-value {
     grid-column: 2 / -1;
   }
+
+  /* Многострочное значение на телефоне - во всю ширину, кнопки под ним:
+     рядом с кнопками JSON с отступами оставался столбиком в треть экрана. */
+  .key-row-wide .key-value {
+    grid-column: 1 / -1;
+  }
+
+  .key-row-wide .value-edit {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .key-row-wide .value-edit .value-input,
+  .key-row-wide .value-read {
+    flex: none;
+  }
+
+  .key-row-wide .value-edit-side {
+    flex-wrap: wrap;
+  }
 }
 
 /* ---------- правка всего разом ---------- */
@@ -3659,4 +3679,22 @@ button.key-note-ok {
 :root[data-theme='light'] .env-switch-prod.env-switch-active {
   background: var(--ok);
   border-color: var(--ok);
+}
+
+/* Конфиг целиком: дерево ключей одним текстом. Без переноса строк - отступы
+   и есть структура, перенос их ломает. Выделение обычное, а не "все разом",
+   как у одного значения: отсюда копируют кусок. */
+.config-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.15rem;
+}
+
+.config-text {
+  white-space: pre;
+  word-break: normal;
+  user-select: text;
+  overflow: auto;
+  max-height: 68vh;
+  line-height: 1.45;
 }

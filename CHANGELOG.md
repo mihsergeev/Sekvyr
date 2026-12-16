@@ -4,7 +4,7 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.2.0] - 2026-12-16
 
 ### Security
 
@@ -13,6 +13,29 @@ All notable changes to this project are documented here. The format is based on
   CVE-2026-97053 in the Go standard library.
 - Agent 1.0.6: the same code as 1.0.5 rebuilt with Go 1.27.5 and signed.
   Nodes update to it by themselves.
+
+### Added
+
+- Show a JSON object or array stored in one line with indentation when the
+  value is opened in the key list, and edit it that way. On save it goes back
+  to one line, since multi-line values break `.env` files. Only whitespace
+  between tokens changes: large numbers, number notation and string escapes
+  stay exactly as they were. Invalid JSON is not saved. "As text" shows the
+  stored line.
+- Add "Whole config" to the environment page: a read-only view of all its
+  values as one tree. Names with `__` are nested (`APP__DB__HOST` becomes
+  `APP.DB.HOST`), JSON values are expanded in place, and the first part of a
+  name can be picked as a section, for example `APP` or `PARAMS`. Values are
+  hidden after the same idle time as in "All values".
+
+### Changed
+
+- On phones a multi-line value takes the full row width with its buttons
+  under it.
+
+### Upgrade notes
+
+- No database migration. Nodes update to agent 1.0.6 by themselves.
 
 ## [1.1.5] - 2026-12-08
 
@@ -508,6 +531,7 @@ First public release.
   the panel from source by itself. The agent image for Kubernetes is built for
   amd64 and arm64.
 
+[1.2.0]: https://github.com/mihsergeev/Sekvyr/releases/tag/v1.2.0
 [1.1.5]: https://github.com/mihsergeev/Sekvyr/releases/tag/v1.1.5
 [1.1.4]: https://github.com/mihsergeev/Sekvyr/releases/tag/v1.1.4
 [1.1.3]: https://github.com/mihsergeev/Sekvyr/releases/tag/v1.1.3

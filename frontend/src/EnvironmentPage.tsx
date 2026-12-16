@@ -63,6 +63,8 @@ import {
   type Bytes,
 } from './e2e'
 import { forgetLater } from './clipboard'
+import { ConfigViewModal } from './ConfigView'
+import { compactJson, formatJson, jsonProblem, prettyCandidate } from './jsonText'
 import { holdLeave } from './leave'
 import { useDialogs } from './Dialogs'
 import { ErrorNote } from './Notes'
@@ -148,6 +150,19 @@ type Opened = {
   note: string
   wide?: boolean
   version: number
+  /** JSON в одну строку показан с отступами: правят его так, а сохраняется он
+   *  снова одной строкой. */
+  json?: boolean
+  /** С чем сравнивать правку: показанный текст. Для JSON это не value, а он же
+   *  с отступами. Пусто - value. */
+  base?: string
+}
+
+/** Что показать в поле: JSON в одну строку раскладывается по строкам. */
+function viewOf(value: string): Pick<Opened, 'draft' | 'json' | 'base'> {
+  if (!prettyCandidate(value)) return { draft: value }
+  const pretty = formatJson(value)
+  return { draft: pretty, json: true, base: pretty }
 }
 
 const NOTHING: Permissions = {
@@ -167,6 +182,7 @@ type Modal =
   | { kind: 'history'; secret: SecretRow }
   | { kind: 'import' }
   | { kind: 'bulk' }
+  | { kind: 'config' }
   | { kind: 'spread'; secret: SecretRow }
   | null
 
@@ -676,7 +692,7 @@ export function EnvironmentPage({
         ...prev,
         [id]: {
           value,
-          draft: value,
+          ...viewOf(value),
           busy: false,
           note: '',
           version: secret.inherited_from ? 0 : res.version,
@@ -769,15 +785,33 @@ export function EnvironmentPage({
     // конец, - это нажатый по привычке Enter, а не новая строка: хвостовой
     // перевод строки в адресе базы или токене ломает приложение. Значение,
     // которое и было многострочным, и строки внутри не трогаем.
-    const accidental = !opened0.value.includes('\n') && /^[^\n]*\n+$/.test(opened0.draft)
+    const accidental =
+      !opened0.json && !opened0.value.includes('\n') && /^[^\n]*\n+$/.test(opened0.draft)
     const cur = accidental ? { ...opened0, draft: opened0.draft.replace(/\n+$/, '') } : opened0
-    if (cur.draft === cur.value) {
+    if (cur.draft === (cur.base ?? cur.value)) {
       hide(id)
       return
     }
+    // JSON, показанный с отступами, уходит обратно одной строкой. Сломанный
+    // не сохраняем: приложение упадет на нем при старте, а не здесь.
+    let next = cur.draft
+    if (cur.json) {
+      const problem = jsonProblem(cur.draft)
+      if (problem) {
+        setOpened((prev) =>
+          prev[id] ? { ...prev, [id]: { ...prev[id], note: `${t('JSON с ошибкой')}: ${problem}` } } : prev,
+        )
+        return
+      }
+      next = compactJson(cur.draft)
+      if (next === cur.value) {
+        hide(id)
+        return
+      }
+    }
     setOpened((prev) => ({ ...prev, [id]: { ...prev[id], busy: true } }))
     try {
-      const value = await outgoing(cur.draft)
+      const value = await outgoing(next)
       current()
       const row = await putSecret(envId, {
         name: secret.name,
@@ -791,8 +825,8 @@ export function EnvironmentPage({
       setOpened((prev) => ({
         ...prev,
         [id]: {
-          value: cur.draft,
-          draft: cur.draft,
+          value: next,
+          ...viewOf(next),
           busy: false,
           note: row.pending ? t('ждёт подтверждения') : `${t('сохранено')} · v${row.version}`,
           // Раскладку не меняем: строка, в которой только что правили, не
@@ -813,7 +847,7 @@ export function EnvironmentPage({
         setModal({
           kind: 'edit',
           secret,
-          resume: { value: cur.draft, version: cur.version, current: clash.current },
+          resume: { value: next, version: cur.version, current: clash.current },
         })
         return
       }
@@ -1258,6 +1292,13 @@ export function EnvironmentPage({
           {!e2e && can.read && rows.length > 0 && (
             <button className="ghost" onClick={() => setModal({ kind: 'bulk' })}>
               {can.write ? t('Редактировать все') : t('Все значения')}
+            </button>
+          )}
+          {/* Весь конфиг приложения одним деревом: ключи APP__X__Y и JSON в
+              значениях. Проверить, все ли на месте, по одному ключу нельзя. */}
+          {!e2e && can.read && rows.length > 0 && (
+            <button className="ghost" onClick={() => setModal({ kind: 'config' })}>
+              {t('Конфиг целиком')}
             </button>
           )}
           {/* Работа с файлом целиком: выгрузить, поправить в своем редакторе,
@@ -1830,6 +1871,16 @@ export function EnvironmentPage({
                             onDraft={(text) => draft(id, text)}
                             onSave={() => void saveInline(s)}
                             onHide={() => hide(id)}
+                            onToggleJson={() =>
+                              setOpened((prev) => {
+                                const cur = prev[id]
+                                if (!cur) return prev
+                                const view = cur.json
+                                  ? { draft: cur.value, json: false, base: undefined }
+                                  : viewOf(cur.value)
+                                return { ...prev, [id]: { ...cur, ...view, note: '' } }
+                              })
+                            }
                           />
                         </div>
                         <div className="key-actions">
@@ -2159,6 +2210,18 @@ export function EnvironmentPage({
         />
       )}
 
+      {modal?.kind === 'config' && (
+        <ConfigViewModal
+          envId={envId}
+          subject={
+            shareView && shareView.kind === 'env'
+              ? `${shareView.slug} · ${shareView.env}`
+              : ''
+          }
+          onClose={() => setModal(null)}
+        />
+      )}
+
       {modal?.kind === 'bulk' && (
         <BulkEditModal
           envId={envId}
@@ -2202,6 +2265,7 @@ function ValueCell({
   onDraft,
   onSave,
   onHide,
+  onToggleJson,
 }: {
   open: Opened | undefined
   canRead: boolean
@@ -2211,6 +2275,7 @@ function ValueCell({
   onDraft: (text: string) => void
   onSave: () => void
   onHide: () => void
+  onToggleJson: () => void
 }) {
   const { t } = useI18n()
   const field = useRef<HTMLElement | null>(null)
@@ -2237,8 +2302,11 @@ function ValueCell({
     )
   }
 
-  const dirty = open.draft !== open.value
+  const dirty = open.draft !== (open.base ?? open.value)
   const lines = open.draft.split('\n').length
+  // Переключать вид можно, пока ничего не набрано: иначе набранное пришлось бы
+  // переводить из одного вида в другой, а сломанный JSON не переводится.
+  const canToggle = !dirty && !open.busy && prettyCandidate(open.value)
 
   return (
     <div className="value-edit">
@@ -2280,7 +2348,7 @@ function ValueCell({
           }}
           className="value-box value-read"
         >
-          {open.value}
+          {open.draft}
         </pre>
       )}
       <div className="value-edit-side">
@@ -2299,6 +2367,15 @@ function ValueCell({
         ) : (
           <button className="ghost small-btn" onClick={onHide}>
             {t('Скрыть')}
+          </button>
+        )}
+        {canToggle && (
+          <button
+            className="ghost small-btn"
+            onClick={onToggleJson}
+            title={open.json ? t('показать как сохранено, одной строкой') : t('разложить JSON по строкам')}
+          >
+            {open.json ? t('Как текст') : t('Как JSON')}
           </button>
         )}
         {open.note && <span className="muted small nowrap">{open.note}</span>}
