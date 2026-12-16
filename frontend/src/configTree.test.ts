@@ -1,5 +1,16 @@
 import { describe, expect, it } from 'vitest'
-import { buildTree, nameParts, printTree, sectionText, sections, type ConfigEntry } from './configTree'
+import {
+  buildTree,
+  jsonToPhp,
+  nameParts,
+  phpString,
+  printTree,
+  printTreePhp,
+  sectionPhp,
+  sectionText,
+  sections,
+  type ConfigEntry,
+} from './configTree'
 
 const e = (name: string, value: string, path = '/'): ConfigEntry => ({ name, value, path })
 
@@ -57,5 +68,75 @@ describe('конфиг из ключей', () => {
     expect(sections(entries)).toEqual(['APP', 'PARAMS'])
     expect(sectionText(entries, 'PARAMS')).toBe('{\n  "Y": {\n    "k": []\n  }\n}')
     expect(sectionText(entries, 'NONE')).toBe('{}')
+  })
+})
+
+describe('конфиг массивом PHP', () => {
+  it('строка в одинарных кавычках, как у var_export', () => {
+    expect(phpString("it's C:\\dir")).toBe("'it\\'s C:\\\\dir'")
+    expect(phpString('é "q"')).toBe('\'é "q"\'')
+  })
+
+  it('JSON переводится по токенам', () => {
+    const php = jsonToPhp(
+      '{"db":{"dsn":"pgsql:host=db","port":5432,"on":true,"off":null},"ids":[12345678901234567890,1.0,1e3],"empty":{},"none":[],"s":"a\\/b \\u00e9 it\'s"}',
+    )
+    expect(php).toBe(
+      [
+        '[',
+        "    'db' => [",
+        "        'dsn' => 'pgsql:host=db',",
+        "        'port' => 5432,",
+        "        'on' => true,",
+        "        'off' => NULL,",
+        '    ],',
+        "    'ids' => [",
+        '        12345678901234567890,',
+        '        1.0,',
+        '        1e3,',
+        '    ],',
+        "    'empty' => [],",
+        "    'none' => [],",
+        "    's' => 'a/b é it\\'s',",
+        ']',
+      ].join('\n'),
+    )
+  })
+
+  it('дерево файлом PHP: env-значения строками, JSON массивами', () => {
+    const php = printTreePhp(
+      buildTree([
+        e('APP__NAME', 'shop'),
+        e('APP__PORT', '8080'),
+        e('APP__APP_COMPONENTS_JSON', '{"cache":{"class":"yii\\\\caching\\\\FileCache"}}'),
+        e('PLAIN', 'x'),
+      ]),
+    )
+    expect(php).toBe(
+      [
+        '<?php',
+        '',
+        'return [',
+        "    'APP' => [",
+        "        'APP_COMPONENTS_JSON' => [",
+        "            'cache' => [",
+        "                'class' => 'yii\\\\caching\\\\FileCache',",
+        '            ],',
+        '        ],',
+        "        'NAME' => 'shop',",
+        "        'PORT' => '8080',",
+        '    ],',
+        "    'PLAIN' => 'x',",
+        '];',
+        '',
+      ].join('\n'),
+    )
+  })
+
+  it('раздел без верхнего уровня, значение рядом с вложенными ключами', () => {
+    expect(sectionPhp([e('PARAMS__A', '1'), e('PARAMS__A__B', '2')], 'PARAMS')).toBe(
+      "<?php\n\nreturn [\n    'A' => [\n        '=' => '1',\n        'B' => '2',\n    ],\n];\n",
+    )
+    expect(sectionPhp([e('X', '1')], 'PARAMS')).toBe('<?php\n\nreturn [];\n')
   })
 })

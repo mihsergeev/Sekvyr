@@ -1,7 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { readAllValues, type SecretValueRow } from './api'
 import { copyToClipboard, forgetLater } from './clipboard'
-import { buildTree, printTree, sectionText, sections, type ConfigEntry } from './configTree'
+import {
+  buildTree,
+  printTree,
+  printTreePhp,
+  sectionPhp,
+  sectionText,
+  sections,
+  type ConfigEntry,
+} from './configTree'
 import { useI18n } from './i18n'
 import { HIDE_AFTER_MS } from './SecretModals'
 import { useEscape } from './useEscape'
@@ -16,6 +24,18 @@ import { useOperationScope } from './useOperationScope'
  * Значения едут тем же запросом, что и в окне "Все значения", и так же
  * пропадают с экрана, если окно долго не трогают.
  */
+
+type Format = 'tree' | 'php'
+// Вид запоминается: кто сверяет конфиг с PHP-файлом, открывает его так каждый раз.
+const FORMAT_KEY = 'sekvyr.configFormat'
+
+function savedFormat(): Format {
+  try {
+    return localStorage.getItem(FORMAT_KEY) === 'php' ? 'php' : 'tree'
+  } catch {
+    return 'tree'
+  }
+}
 export function ConfigViewModal({
   envId,
   subject,
@@ -36,6 +56,7 @@ export function ConfigViewModal({
   const [section, setSection] = useState('')
   const [path, setPath] = useState('')
   const [filter, setFilter] = useState('')
+  const [format, setFormat] = useState<Format>(savedFormat)
   // Каждое движение в окне продлевает показ: конфиг читают долго, и прятать
   // его посреди чтения нельзя. Но окно, оставленное открытым, гаснет.
   const [touched, setTouched] = useState(0)
@@ -98,10 +119,19 @@ export function ConfigViewModal({
 
   const groups = useMemo(() => sections(rows.filter((row) => !path || row.path === path)), [rows, path])
   const active = groups.includes(section) ? section : ''
-  const text = useMemo(
-    () => (active ? sectionText(entries, active) : printTree(buildTree(entries))),
-    [entries, active],
-  )
+  const text = useMemo(() => {
+    if (format === 'php') return active ? sectionPhp(entries, active) : printTreePhp(buildTree(entries))
+    return active ? sectionText(entries, active) : printTree(buildTree(entries))
+  }, [entries, active, format])
+
+  function pickFormat(next: Format) {
+    setFormat(next)
+    try {
+      localStorage.setItem(FORMAT_KEY, next)
+    } catch {
+      // Без хранилища вид просто не запомнится.
+    }
+  }
 
   async function copy() {
     const current = startOperation()
@@ -180,6 +210,18 @@ export function ConfigViewModal({
                   ))}
                 </select>
               )}
+              <div className="config-tabs config-format" role="group" aria-label={t('Вид')}>
+                {(['tree', 'php'] as const).map((name) => (
+                  <button
+                    key={name}
+                    aria-pressed={format === name}
+                    className={`tab${format === name ? ' tab-active' : ''}`}
+                    onClick={() => pickFormat(name)}
+                  >
+                    {name === 'tree' ? t('Дерево') : 'PHP'}
+                  </button>
+                ))}
+              </div>
               <input
                 value={filter}
                 onChange={(e) => setFilter(e.target.value)}
@@ -187,6 +229,11 @@ export function ConfigViewModal({
                 style={{ flex: 1, minWidth: 160 }}
               />
             </div>
+            {format === 'php' && (
+              <p className="muted small">
+                {t('Те же ключи массивом PHP. Свой файл приложение собирает своим кодом: сверяйте значения, а не структуру.')}
+              </p>
+            )}
             <p className="muted small">
               {entries.length} {t('ключей')}
               {inherited > 0 && ` · ${inherited} ${t('из родительского окружения')}`}

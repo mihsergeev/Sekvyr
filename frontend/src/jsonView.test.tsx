@@ -108,6 +108,33 @@ describe('JSON в строке списка', () => {
   })
 })
 
+describe('копирование JSON', () => {
+  it('открытый с отступами копируется с отступами, закрытый - одной строкой', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { clipboard: { writeText } }))
+    page({ list: true, read: true, write: true })
+    const copy = await screen.findByRole('button', { name: 'Скопировать значение' })
+    await act(async () => {
+      fireEvent.click(copy)
+    })
+    expect(writeText).toHaveBeenLastCalledWith(RAW)
+
+    fireEvent.click(screen.getByTitle('показать и править'))
+    await waitFor(() => expect(field()).toBeTruthy())
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Скопировать значение' }))
+    })
+    expect(writeText).toHaveBeenLastCalledWith(field().value)
+    expect(writeText.mock.lastCall?.[0]).toContain('\n  "db": {\n')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Как текст' }))
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Скопировать значение' }))
+    })
+    expect(writeText).toHaveBeenLastCalledWith(RAW)
+  })
+})
+
 describe('конфиг целиком', () => {
   it('ключи собраны в дерево, раздел выбирается', async () => {
     vi.spyOn(api, 'readAllValues').mockResolvedValue([
@@ -145,5 +172,27 @@ describe('конфиг целиком', () => {
     })
     expect(screen.queryByTestId('config-text')).toBeNull()
     expect(screen.getByRole('button', { name: 'Показать снова' })).toBeTruthy()
+  })
+
+  it('вид PHP: тот же раздел массивом, выбор запоминается', async () => {
+    vi.spyOn(api, 'readAllValues').mockResolvedValue([
+      { name: 'APP__APP_COMPONENTS_JSON', path: '/', version: 1, value: RAW },
+      { name: 'PARAMS__ADMIN_EMAIL', path: '/', version: 1, value: 'admin@example.invalid' },
+    ])
+    const first = wrap(<ConfigViewModal envId={2} subject="" onClose={() => {}} />)
+    await screen.findByTestId('config-text')
+    fireEvent.click(screen.getByRole('button', { name: 'PHP' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'PARAMS' }))
+    expect(screen.getByTestId('config-text').textContent).toBe(
+      "<?php\n\nreturn [\n    'ADMIN_EMAIL' => 'admin@example.invalid',\n];\n",
+    )
+    fireEvent.click(screen.getByRole('tab', { name: 'APP' }))
+    expect(screen.getByTestId('config-text').textContent).toContain("'id' => 12345678901234567890,")
+    first.unmount()
+
+    wrap(<ConfigViewModal envId={2} subject="" onClose={() => {}} />)
+    expect((await screen.findByTestId('config-text')).textContent).toMatch(/^<\?php/)
+    expect(screen.getByRole('button', { name: 'PHP' }).getAttribute('aria-pressed')).toBe('true')
+    localStorage.removeItem('sekvyr.configFormat')
   })
 })

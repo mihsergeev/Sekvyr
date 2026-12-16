@@ -741,10 +741,14 @@ export function EnvironmentPage({
       const res = await readSecret(envId, secret.name, secret.path)
       current()
       const value = await incoming(res.value)
-      await copyText(value, current)
+      // Копируется то, что на экране: JSON, открытый с отступами, уходит в
+      // буфер с ними же - его вставляют в редактор, а не в .env. Закрытое
+      // значение копируется как сохранено, одной строкой.
+      const text = opened[id]?.json && prettyCandidate(value) ? formatJson(value) : value
+      await copyText(text, current)
       // Пароль не лежит в буфере до вечера: через время буфер чистится, если
       // в нем все еще он.
-      forgetLater(value)
+      forgetLater(text)
       current()
       setCopied(id)
       window.setTimeout(() => setCopied((cur) => (cur === id ? null : cur)), 1500)

@@ -4,6 +4,35 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [1.2.1] - 2026-12-16
+
+### Added
+
+- "Whole config" can show the values as a PHP array (`<?php return [...];`)
+  next to the tree, for applications that keep their configuration in PHP
+  files. JSON values become nested arrays token by token, so large numbers and
+  strings stay exactly as stored; plain values stay strings, as in the
+  environment. The panel does not run or guess the application's own config
+  code: compare values, not layout. The chosen view is remembered.
+
+### Changed
+
+- Copying a JSON value that is open with indentation copies it with the
+  indentation, as shown. A closed value is still copied as stored, in one
+  line.
+
+### Fixed
+
+- `ops/backup.sh` and `ops/restore.sh` seal and unseal in the running backend
+  instead of starting a second one with `compose run`. On a site that pins
+  the backend to a fixed address the second copy could not join the network,
+  so every nightly backup failed and a restore stopped before loading.
+
+### Upgrade notes
+
+- No database migration. The backup fix reaches the host scripts when the
+  installation's `ops` directory is updated, as for other `ops` changes.
+
 ## [1.2.0] - 2026-12-16
 
 ### Security
@@ -540,6 +569,7 @@ First public release.
   the panel from source by itself. The agent image for Kubernetes is built for
   amd64 and arm64.
 
+[1.2.1]: https://github.com/mihsergeev/Sekvyr/releases/tag/v1.2.1
 [1.2.0]: https://github.com/mihsergeev/Sekvyr/releases/tag/v1.2.0
 [1.1.5]: https://github.com/mihsergeev/Sekvyr/releases/tag/v1.1.5
 [1.1.4]: https://github.com/mihsergeev/Sekvyr/releases/tag/v1.1.4

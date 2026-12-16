@@ -3690,6 +3690,14 @@ button.key-note-ok {
   gap: 0.15rem;
 }
 
+/* Вид (дерево или PHP) - не раздел конфига: рамкой, чтобы не читался
+   продолжением вкладок APP, PARAMS. */
+.config-format {
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 0.12rem;
+}
+
 .config-text {
   white-space: pre;
   word-break: normal;

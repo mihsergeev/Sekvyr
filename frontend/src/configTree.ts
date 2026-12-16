@@ -104,3 +104,103 @@ export function sectionText(entries: ConfigEntry[], section: string): string {
   if (!node) return '{}'
   return printNode(node, 0, '  ')
 }
+
+/* Тот же конфиг массивом PHP.
+ *
+ * Многие PHP-приложения (Yii, Laravel) держат конфиг массивами и собирают его
+ * из env своим кодом. Панель этого кода не знает и не исполняет: здесь те же
+ * ключи и значения, только в записи PHP, чтобы сверять глазами с файлом
+ * приложения. Значения из env остаются строками - env других типов не знает.
+ *
+ * JSON переводится по токенам, как в formatJson: число переносится той же
+ * записью (id за 2^53 не округляется), строка - тем же текстом.
+ */
+
+const PHP_INDENT = '    '
+
+/** Строка PHP в одинарных кавычках, как ее пишет var_export. */
+export function phpString(value: string): string {
+  return "'" + value.replace(/\\/g, '\\\\').replace(/'/g, "\\'") + "'"
+}
+
+function phpArray(items: [string | null, string][], depth: number): string {
+  if (items.length === 0) return '[]'
+  const pad = PHP_INDENT.repeat(depth + 1)
+  const body = items
+    .map(([name, value]) => `${pad}${name === null ? '' : phpString(name) + ' => '}${value},`)
+    .join('\n')
+  return `[\n${body}\n${PHP_INDENT.repeat(depth)}]`
+}
+
+/** Валидный JSON массивом PHP. Вход проверен isJsonText. */
+export function jsonToPhp(raw: string, depth = 0): string {
+  let i = 0
+  const skip = () => {
+    while (i < raw.length && ' \n\r\t'.includes(raw[i])) i++
+  }
+  const readString = (): string => {
+    const start = i
+    i++
+    while (raw[i] !== '"') i += raw[i] === '\\' ? 2 : 1
+    i++
+    return JSON.parse(raw.slice(start, i)) as string
+  }
+  const value = (level: number): string => {
+    skip()
+    const c = raw[i]
+    if (c === '{' || c === '[') {
+      const object = c === '{'
+      const close = object ? '}' : ']'
+      const items: [string | null, string][] = []
+      i++
+      skip()
+      while (raw[i] !== close) {
+        let name: string | null = null
+        if (object) {
+          name = readString()
+          skip()
+          i++ // :
+        }
+        items.push([name, value(level + 1)])
+        skip()
+        if (raw[i] === ',') i++
+        skip()
+      }
+      i++
+      return phpArray(items, level)
+    }
+    if (c === '"') return phpString(readString())
+    const start = i
+    while (i < raw.length && !' \n\r\t,]}'.includes(raw[i])) i++
+    const token = raw.slice(start, i)
+    // null у var_export большими буквами, true и false - маленькими.
+    return token === 'null' ? 'NULL' : token
+  }
+  return value(depth)
+}
+
+function phpNode(node: Node, depth: number): string {
+  if (node.kind === 'text') return phpString(node.value)
+  if (node.kind === 'json') return jsonToPhp(node.raw, depth)
+  const items: [string, string][] = []
+  if (node.own) items.push([OWN_VALUE, phpNode(node.own, depth + 1)])
+  for (const name of [...node.children.keys()].sort((a, b) => a.localeCompare(b))) {
+    items.push([name, phpNode(node.children.get(name)!, depth + 1)])
+  }
+  return phpArray(items, depth)
+}
+
+function phpFile(body: string): string {
+  return `<?php\n\nreturn ${body};\n`
+}
+
+/** Все дерево файлом PHP: <?php return [...]; */
+export function printTreePhp(root: Branch): string {
+  return phpFile(phpNode(root, 0))
+}
+
+/** Раздел файлом PHP: без верхнего уровня, как его видит приложение. */
+export function sectionPhp(entries: ConfigEntry[], section: string): string {
+  const node = buildTree(entries).children.get(section)
+  return phpFile(node ? phpNode(node, 0) : '[]')
+}

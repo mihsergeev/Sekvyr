@@ -526,6 +526,10 @@ const EN: Record<string, string> = {
   Раздел: 'Section',
   Всё: 'All',
   'все папки': 'all folders',
+  Вид: 'View',
+  Дерево: 'Tree',
+  'Те же ключи массивом PHP. Свой файл приложение собирает своим кодом: сверяйте значения, а не структуру.':
+    'The same keys as a PHP array. The application builds its own file with its own code: compare the values, not the layout.',
   'фильтр по ключам': 'filter keys',
   'из родительского окружения': 'from the parent environment',
   'JSON с ошибкой': 'Invalid JSON',
