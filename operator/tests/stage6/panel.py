@@ -178,6 +178,20 @@ class Panel:
             _, status = self.owner_request("POST", "/api/vault/unseal", {"root_key": root})
             require(not status["sealed"], "Explicit trial vault unseal failed")
 
+    def cluster_registration(self, issuer, jwks):
+        # The panel refuses a second record with the same signing keys (409), so
+        # reuse the record an earlier case of this trial made for this kind cluster.
+        _, clusters = self.owner_request("GET", "/api/machines/clusters")
+        require(isinstance(clusters, list), "Trial cluster list invalid")
+        same = [item for item in clusters if item.get("issuer") == issuer and item.get("audience") == "sekvyr"]
+        require(len(same) <= 1, "Trial cluster registration is ambiguous")
+        if same:
+            require(re.fullmatch(r"isolated-trial-cluster|public-s7-[0-9a-f]{16}-cluster", str(same[0].get("name")))
+                and not same[0].get("disabled"), "Existing trial cluster registration is not owned")
+            return same[0]
+        _, identity = self.owner_request("POST", "/api/machines/clusters", {"name": "isolated-trial-cluster", "issuer": issuer, "audience": "sekvyr", "jwks": json.dumps(jwks)}, (201,))
+        return identity
+
     def bootstrap(self, operator_service_account="sekvyr-operator"):
         require(not (self.private / "panel-bootstrap.json").exists(), "Panel bootstrap must not reset an earlier identity")
         self.login()
@@ -187,7 +201,7 @@ class Panel:
         environment = next(item for item in environments if item["name"] == "trial")
         jwks = json.loads(self.cluster.kube("get", "--raw", "/openid/v1/jwks").stdout)
         discovery = json.loads(self.cluster.kube("get", "--raw", "/.well-known/openid-configuration").stdout)
-        _, identity = self.owner_request("POST", "/api/machines/clusters", {"name": "isolated-trial-cluster", "issuer": discovery["issuer"], "audience": "sekvyr", "jwks": json.dumps(jwks)}, (201,))
+        identity = self.cluster_registration(discovery["issuer"], jwks)
         apps = self.cluster.fixture["namespaces"]["apps"]
         sa = json.loads(self.cluster.kube("get", "serviceaccount", operator_service_account, "-n", apps, "-o", "json").stdout)
         pins = [json.loads(path.read_text()) for path in self.cluster.pins.glob("*.json")]

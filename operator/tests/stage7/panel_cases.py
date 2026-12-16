@@ -135,8 +135,7 @@ class PanelCases:
         issuer = json.loads(self.c.cluster.kube("get", "--raw", "/.well-known/openid-configuration").stdout)["issuer"]
         public_jwks(jwks)
         require(isinstance(issuer, str) and 0 < len(issuer) <= 300, "Stage7 explicit issuer invalid")
-        _, cluster = self.panel.owner_request("POST", "/api/machines/clusters", {"name": slug + "-cluster", "issuer": issuer,
-            "audience": "sekvyr", "jwks": json.dumps(jwks)}, (201,))
+        cluster = self.cluster_registration(slug, issuer, jwks)
         _, machine = self.panel.owner_request("POST", "/api/machines", {"name": slug + "-reader", "cluster_id": cluster["id"],
             "k8s_namespace": namespace, "k8s_service_account": service_account}, (201,))
         _, policy = self.panel.owner_request("POST", "/api/policies", {"subject_type": "machine", "subject_id": machine["id"],
@@ -146,6 +145,21 @@ class PanelCases:
             "machine_name": slug + "-reader", "group": "", "issuer": issuer, "initial_jwks": jwks}
         write_once(self.root / "metadata.json", self.meta)
         return self.routing()
+
+    def cluster_registration(self, slug, issuer, jwks):
+        # The panel refuses a second record with the same signing keys (409), so
+        # a later provider in the same trial reuses the record of this kind cluster.
+        _, clusters = self.panel.owner_request("GET", "/api/machines/clusters")
+        require(isinstance(clusters, list), "Stage7 cluster list invalid")
+        same = [item for item in clusters if item.get("issuer") == issuer and item.get("audience") == "sekvyr"]
+        require(len(same) <= 1, "Stage7 cluster registration is ambiguous")
+        if same:
+            require(re.fullmatch(r"public-s7-[0-9a-f]{16}-cluster", str(same[0].get("name"))) and not same[0].get("disabled"),
+                "Stage7 existing cluster registration is not owned")
+            return same[0]
+        _, cluster = self.panel.owner_request("POST", "/api/machines/clusters", {"name": slug + "-cluster", "issuer": issuer,
+            "audience": "sekvyr", "jwks": json.dumps(jwks)}, (201,))
+        return cluster
 
     def routing(self):
         meta = self.ready()

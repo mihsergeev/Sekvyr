@@ -104,7 +104,7 @@ class OwnerAPI:
     """Exact backend request and response shapes, without starting a server."""
     def __init__(self, protocol):
         self.protocol, self.calls = protocol, []
-        self.initialized, self.sealed = False, True
+        self.initialized, self.sealed, self.clusters = False, True, []
 
     def request(self, method, path, raw=None, headers=None, expected=(200,), maximum=None):
         body = json.loads(raw) if raw is not None else None
@@ -128,8 +128,12 @@ class OwnerAPI:
             result, status = {"id": 11}, 201
         elif path == "/api/projects/11/environments":
             result = [{"id": 12, "name": "trial"}]
+        elif path == "/api/machines/clusters" and method == "GET":
+            result = copy.deepcopy(self.clusters)
         elif path == "/api/machines/clusters":
             assert set(body) == {"name", "issuer", "audience", "jwks"}
+            assert not any(item["issuer"] == body["issuer"] for item in self.clusters), "fixture shared signing keys"
+            self.clusters.append({"id": 13, "name": body["name"], "issuer": body["issuer"], "audience": body["audience"], "disabled": False})
             assert body["audience"] == "sekvyr" and isinstance(json.loads(body["jwks"])["keys"], list)
             result, status = {"id": 13}, 201
         elif path == "/api/machines":
@@ -241,6 +245,25 @@ class PanelGuards(unittest.TestCase):
         argv = json.dumps([args for args, _ in self.cluster.calls])
         for credential in ("public-fixture-projected-token", "public-fixture-owner-session", "public-fixture-root"):
             self.assertNotIn(credential, argv)
+
+    def test_bootstrap_reuses_the_owned_cluster_record_and_refuses_a_foreign_one(self):
+        self.prepare()
+        client = OwnerAPI(self.protocol)
+        self.panel.client = client
+        client.clusters = [{"id": 13, "name": "public-s7-0123456789abcdef-cluster", "issuer": "https://issuer.example.test",
+            "audience": "sekvyr", "disabled": False}]
+        self.assertEqual(self.panel.bootstrap()["cluster_id"], 13)
+        self.assertFalse(any(method == "POST" and path == "/api/machines/clusters" for method, path, *_ in client.calls))
+
+    def test_bootstrap_refuses_a_foreign_cluster_record_with_the_same_keys(self):
+        self.prepare()
+        client = OwnerAPI(self.protocol)
+        self.panel.client = client
+        client.clusters = [{"id": 13, "name": "foreign-cluster", "issuer": "https://issuer.example.test",
+            "audience": "sekvyr", "disabled": False}]
+        with self.assertRaisesRegex(RuntimeError, "not owned"):
+            self.panel.bootstrap()
+        self.assertNotIn("/api/machines", [path for _, path, *_ in client.calls])
 
     def test_bootstrap_refuses_replaced_or_foreign_sa_before_machine_registration(self):
         self.prepare()

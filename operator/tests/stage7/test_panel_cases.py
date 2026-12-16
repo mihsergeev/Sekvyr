@@ -62,7 +62,7 @@ class FakeOwnerAPI:
         self.calls, self.machine, self.project = [], None, None
         self.disabled, self.version, self.sealed_value = False, 0, False
         self.values, self.sessions, self.valid_kids = {}, {}, {"public-key-one"}
-        self.created_projects = 0
+        self.created_projects, self.clusters = 0, []
 
     def unseal(self):
         self.sealed_value = False
@@ -76,7 +76,11 @@ class FakeOwnerAPI:
             result, status = {"id": 11, "slug": self.project, "e2e": False}, 201
         elif path == "/api/projects/11/environments":
             result = [{"id": 12, "name": "trial"}, {"id": 13, "name": "denied"}]
+        elif path == "/api/machines/clusters" and method == "GET":
+            result = copy.deepcopy(self.clusters)
         elif path == "/api/machines/clusters":
+            assert not any(item["issuer"] == body["issuer"] for item in self.clusters), "fixture shared signing keys"
+            self.clusters.append({"id": 14, "name": body["name"], "issuer": body["issuer"], "audience": body["audience"], "disabled": False})
             result, status = {"id": 14}, 201
         elif path == "/api/machines":
             self.machine = body["name"]
@@ -161,6 +165,16 @@ class PanelCasesGuards(unittest.TestCase):
         session = self.provider.exchange(self.cluster.jwt())
         self.assertEqual(self.provider.read(session, self.values)["valueCount"], 2)
         self.assertIn("[redacted]", repr(session))
+
+    def test_second_provider_reuses_the_owned_cluster_registration(self):
+        first = self.provider.prepare_plain(self.cluster.service_account)
+        second = PanelCases(self.c, "plain-agent").prepare_plain(self.cluster.service_account)
+        self.assertEqual(first["cluster_id"], 14)
+        self.assertEqual(second["cluster_id"], 14)
+        self.assertEqual(sum(method == "POST" and path == "/api/machines/clusters" for method, path, _ in self.panel.calls), 1)
+        self.panel.clusters[0]["name"] = "foreign-cluster"
+        with self.assertRaisesRegex(RuntimeError, "not owned"):
+            PanelCases(self.c, "plain-third").prepare_plain(self.cluster.service_account)
 
     def test_foreign_or_replaced_sa_cannot_create_source_and_partial_prepare_is_not_adopted(self):
         with self.assertRaisesRegex(RuntimeError, "not owned"):
