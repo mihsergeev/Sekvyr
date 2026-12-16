@@ -4,6 +4,21 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [1.2.2] - 2026-12-16
+
+### Security
+
+- Updated the frontend build tool Vite from 8.3.5 to 8.4.4 for
+  GHSA-p4f5-76q4-ffq7 (remote code execution through a development server
+  exposed to the network). Vite only builds the frontend: the released image
+  serves the built files from nginx and never runs the development server, so
+  installed panels were not exposed. Developers who ran `npm run dev` with
+  `--host` should update their checkout.
+
+### Upgrade notes
+
+- No database migration, no `ops` changes. Agent stays 1.0.6.
+
 ## [1.2.1] - 2026-12-16
 
 ### Added
@@ -569,6 +584,7 @@ First public release.
   the panel from source by itself. The agent image for Kubernetes is built for
   amd64 and arm64.
 
+[1.2.2]: https://github.com/mihsergeev/Sekvyr/releases/tag/v1.2.2
 [1.2.1]: https://github.com/mihsergeev/Sekvyr/releases/tag/v1.2.1
 [1.2.0]: https://github.com/mihsergeev/Sekvyr/releases/tag/v1.2.0
 [1.1.5]: https://github.com/mihsergeev/Sekvyr/releases/tag/v1.1.5
