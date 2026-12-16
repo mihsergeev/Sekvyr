@@ -74,7 +74,7 @@ ROOT = Path(__file__).resolve().parent.parent
 AGENT = ROOT / "agent"
 MANIFEST = AGENT / "manifest.json"
 PUBKEY = AGENT / "pubkey.txt"
-GO_IMAGE = "golang:1.27.4-alpine@sha256:0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf"
+GO_IMAGE = "golang:1.27.5-alpine@sha256:5f45016684b61f62471a0fb44e9f5db16a4583df2cd2897c8e601123415c124d"
 ARCHES = ("amd64", "arm64")
 
 

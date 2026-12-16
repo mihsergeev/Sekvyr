@@ -1,4 +1,4 @@
-FROM golang:1.27.4-alpine@sha256:0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf AS gosu
+FROM golang:1.27.5-alpine@sha256:5f45016684b61f62471a0fb44e9f5db16a4583df2cd2897c8e601123415c124d AS gosu
 
 # The upstream PostgreSQL image includes gosu 1.20 built with Go 1.24.6.
 # Rebuild the same source with the patched standard library and Go checksum DB.

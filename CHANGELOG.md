@@ -4,6 +4,16 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Security
+
+- Build the agent, the operator tooling and gosu with Go 1.27.5 to fix
+  CVE-2026-97044, CVE-2026-97047, CVE-2026-97048, CVE-2026-97049 and
+  CVE-2026-97053 in the Go standard library.
+- Agent 1.0.6: the same code as 1.0.5 rebuilt with Go 1.27.5 and signed.
+  Nodes update to it by themselves.
+
 ## [1.1.5] - 2026-12-08
 
 ### Fixed
