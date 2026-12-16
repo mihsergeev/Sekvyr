@@ -284,8 +284,15 @@ jobs:
           [[ "${amd64##*@}" =~ ^sha256:[0-9a-f]{64}$ ]]
           [[ "${arm64##*@}" =~ ^sha256:[0-9a-f]{64}$ ]]
           test "$amd64" != "$arm64"
-          docker buildx imagetools inspect "$amd64" --raw | jq -e --arg id "$AGENT_AMD64_ID" '.config.digest == $id' >/dev/null
-          docker buildx imagetools inspect "$arm64" --raw | jq -e --arg id "$AGENT_ARM64_ID" '.config.digest == $id' >/dev/null
+          # The containerd image store reports the manifest digest as the image
+          # ID, the classic store the config digest. Either way the pushed
+          # manifest must be exactly the scanned local image.
+          same_image() {
+            [ "${1##*@}" = "$2" ] && return
+            docker buildx imagetools inspect "$1" --raw | jq -e --arg id "$2" '.config.digest == $id' >/dev/null
+          }
+          same_image "$amd64" "$AGENT_AMD64_ID"
+          same_image "$arm64" "$AGENT_ARM64_ID"
           tags=(--tag "$repository:$AGENT_VERSION")
           if [ "$FINAL" = true ]; then tags+=(--tag "$repository:latest"); fi
           docker buildx imagetools create "${tags[@]}" "$amd64" "$arm64"
