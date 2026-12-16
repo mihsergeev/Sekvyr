@@ -197,7 +197,7 @@ rm -f "$DEST/.pg_dump.rc"
     $DC exec -T db pg_dump -U "$DB_USER" -d "$DB_NAME" --clean --if-exists \
         2>"$DEST/.pg_dump.err"
     echo $? > "$DEST/.pg_dump.rc"
-} | $DC run --rm --no-deps -T --entrypoint python backend -m app.cli seal \
+} | panel_python -m app.cli seal \
         --password-file /secret/backup.pass --note "$(hostname)" \
         > "$DEST/$NAME.part" 2>"$DEST/.seal.err"
 STATUS=$?

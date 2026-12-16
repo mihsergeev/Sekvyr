@@ -17,6 +17,18 @@ write_host_state() (
     dd of="$stage" conv=excl status=none && mv -fT -- "$stage" "$state"
 )
 
+# Python of the panel image, past its entrypoint: that one prints to stdout and
+# drops to uid 10001. Callers set DC first. A running backend is used as it is:
+# `compose run` starts a second copy on the same networks, and a site that pins
+# the backend to a fixed address got "Address already in use" on every backup.
+panel_python() {
+    if [ -n "$($DC ps --status running -q backend </dev/null 2>/dev/null)" ]; then
+        $DC exec -T backend python "$@"
+    else
+        $DC run --rm --no-deps -T --entrypoint python backend "$@"
+    fi
+}
+
 heartbeat_field() {
     printf '%s\n' "$1" | sed -n "/^$2=/{s/^[^=]*=//;p;q;}"
 }

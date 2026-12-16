@@ -15,13 +15,13 @@ FIXTURE_PASSWORD = "synthetic-backup-test-material"
 
 @unittest.skipUnless(os.name == "posix" and shutil.which("sh"), "POSIX shell required")
 class BackupPasswordTest(unittest.TestCase):
-    def run_backup(self, root, openssl):
+    def run_backup(self, root, openssl, docker=None):
         (root / "compose.yml").touch()
         (root / ".env").write_text("SEKVYR_LANG=en\n")
         for name, script in {
             "openssl": openssl,
             "chown": "exit 0",
-            "docker": '''case "$*" in
+            "docker": docker or '''case "$*" in
     'compose ps') exit 0;;
     'compose exec -T db pg_dump '*) printf 'fixture dump';;
     'compose run --rm --no-deps -T --entrypoint python backend -m app.cli seal '*)
@@ -52,6 +52,27 @@ esac''',
             self.assertIn(str(path), output)
             self.assertEqual(path.read_text(), FIXTURE_PASSWORD)
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(len(list((root / "backups").glob("*.sql.sealed"))), 1)
+
+    def test_seals_in_the_running_backend(self):
+        # A site may pin the backend to a fixed address. `compose run` then
+        # cannot start a second copy on the same network, and every nightly
+        # backup failed with "Address already in use".
+        docker = '''case "$*" in
+    'compose ps') exit 0;;
+    'compose ps --status running -q backend') echo 0123abcd;;
+    'compose exec -T db pg_dump '*) printf 'fixture dump';;
+    'compose exec -T backend python -m app.cli seal '*)
+        cat >/dev/null
+        test -s secret/backup.pass || exit 9
+        head -c 8192 /dev/zero;;
+    'compose run '*) echo "Address already in use" >&2; exit 1;;
+    *) exit 99;;
+esac'''
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            result = self.run_backup(root, f"echo {FIXTURE_PASSWORD}", docker)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(len(list((root / "backups").glob("*.sql.sealed"))), 1)
 
     def test_failed_generator_leaves_no_password_or_completed_backup(self):

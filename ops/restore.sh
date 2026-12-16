@@ -115,7 +115,7 @@ if head -c 15 "$FILE" | grep -q '^SEKVYR-SEALED'; then
     FROM_LABEL="$(msg "файл от" "file from")"
     unseal_with() {
         # Мимо entrypoint образа: его строка в stdout попала бы в начало дампа.
-        { printf '%s\n' "$1"; cat "$FILE"; } | $DC run --rm --no-deps -T --entrypoint python backend -c "
+        { printf '%s\n' "$1"; cat "$FILE"; } | panel_python -c "
 import sys
 from app import sealedfile
 password = sys.stdin.buffer.readline().decode().strip()
@@ -184,7 +184,7 @@ set +e
         {
             $DC exec -T db pg_dump -U "$DB_USER" -d "$DB_NAME" --clean --if-exists
             echo $? > "$WORK/pg_dump.rc"
-        } | $DC run --rm --no-deps -T --entrypoint python backend -m app.cli seal \
+        } | panel_python -m app.cli seal \
             --password-file /secret/backup.pass --note "before-restore $(hostname)" > "$SAFETY.part"
     else
         $DC exec -T db pg_dump -U "$DB_USER" -d "$DB_NAME" --clean --if-exists > "$SAFETY.part"
