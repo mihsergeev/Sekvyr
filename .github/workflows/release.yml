@@ -1,10 +1,11 @@
 name: Release
 
 # По тегу vX.Y.Z проверяет выпуск и публикует образ агента для Kubernetes, если
-# версия агента совпадает с тегом. Образы панели, PostgreSQL и оператора сюда
-# не входят: их байты проходят просмотр и подписанный манифест в panel-rc.yml,
-# и promote оттуда же ставит теги версии и latest. Пересборка по тегу дала бы
-# другие, никем не просмотренные байты.
+# версия агента совпадает с тегом. Тег sekvyr-agent-vX.Y.Z публикует только
+# образ агента этой версии, без выпуска панели. Образы панели, PostgreSQL и
+# оператора сюда не входят: их байты проходят просмотр и подписанный манифест
+# в panel-rc.yml, и promote оттуда же ставит теги версии и latest. Пересборка
+# по тегу дала бы другие, никем не просмотренные байты.
 #
 # Сначала проверка: тег стоит на публичном main, версия в коде та же,
 # самопроверка чистая, подпись агента сходится с agent/pubkey.txt, а агент,
@@ -16,7 +17,7 @@ name: Release
 
 on:
   push:
-    tags: ["v*"]
+    tags: ["v*", "sekvyr-agent-v*"]
 
 permissions: {}
 
@@ -60,6 +61,15 @@ jobs:
       # "О панели" 1.1.0, и по журналу обновления не понять, что стоит на деле.
       - name: Tag matches the code version
         run: |
+          if [[ "$GITHUB_REF_NAME" == sekvyr-agent-v* ]]; then
+            tag="${GITHUB_REF_NAME#sekvyr-agent-v}"
+            agent=$(cat agent/VERSION)
+            if ! [[ "$tag" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || [ "$agent" != "$tag" ]; then
+              echo "tag $GITHUB_REF_NAME, agent $agent" >&2
+              exit 1
+            fi
+            exit 0
+          fi
           tag="${GITHUB_REF_NAME#v}"
           backend=$(grep -m1 '^version = ' backend/pyproject.toml | cut -d'"' -f2)
           frontend=$(grep -m1 '"version":' frontend/package.json | cut -d'"' -f4)
@@ -87,8 +97,9 @@ jobs:
   publish:
     needs: [verify, functional-ci, operator-ci]
     # Panel, PostgreSQL and operator images of every release use panel-rc.yml.
-    # Here only an agent with the same new version is published.
-    if: ${{ !contains(github.ref_name, '-') && !contains(github.ref_name, '+') }}
+    # Here only an agent with the same new version is published, or the agent
+    # of a sekvyr-agent-vX.Y.Z tag.
+    if: ${{ startsWith(github.ref_name, 'sekvyr-agent-v') || (!contains(github.ref_name, '-') && !contains(github.ref_name, '+')) }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -98,17 +109,16 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-
       # :latest переезжает только на выпуск vX.Y.Z. Предрелиз (v1.1.0-rc1) с ним
       # стал бы образом по умолчанию для всех, кто ставит панель без версии.
       - name: Owner and versions
         id: meta
         run: |
           echo "owner=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
-          echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          version="${GITHUB_REF_NAME#sekvyr-agent-v}"
+          echo "version=${version#v}" >> "$GITHUB_OUTPUT"
           echo "agent=$(cat agent/VERSION)" >> "$GITHUB_OUTPUT"
-          if echo "$GITHUB_REF_NAME" | grep -Eq '^v[0-9]+[.][0-9]+[.][0-9]+$'; then
+          if echo "$GITHUB_REF_NAME" | grep -Eq '^(sekvyr-agent-)?v[0-9]+[.][0-9]+[.][0-9]+$'; then
             echo "final=true" >> "$GITHUB_OUTPUT"
           else
             echo "final=false" >> "$GITHUB_OUTPUT"
@@ -120,9 +130,20 @@ jobs:
       # Агент имеет собственную подписанную версию. Выпуск одной панели не
       # перепубликует прежний agent tag и не меняет его revision/latest.
       # Совместный выпуск агента возможен только с совпадающей новой версией;
-      # независимый agent release требует отдельной подготовки.
-      # Кросс-компиляция не требует эмуляции: foreign runtime только COPY.
+      # отдельный выпуск агента идет по тегу sekvyr-agent-vX.Y.Z.
+      # Бинарь кросс-компилируется без эмуляции, но финальный слой выполняет
+      # apk upgrade, и для arm64 на этом раннере нужен QEMU.
       # Каждая архитектура загружается отдельно и проверяется до любого push.
+      - name: Emulate arm64 for the agent runtime layer
+        if: steps.meta.outputs.version == steps.meta.outputs.agent
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          image: docker.io/tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+          platforms: arm64
+          cache-image: false
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
       - name: Build agent amd64 locally
         id: agent_amd64
         if: steps.meta.outputs.version == steps.meta.outputs.agent
@@ -172,6 +193,27 @@ jobs:
           }
           verify "$AGENT_AMD64_ID" linux/amd64 "$AGENT_VERSION"
           verify "$AGENT_ARM64_ID" linux/arm64 "$AGENT_VERSION"
+
+      # В образе тот же подписанный агент, что раздает панель: хеш бинаря
+      # каждой архитектуры сверяется с agent/manifest.json до публикации.
+      - name: Image binaries match the signed agent manifest
+        if: steps.meta.outputs.version == steps.meta.outputs.agent
+        env:
+          AGENT_AMD64_ID: ${{ steps.agent_amd64.outputs.imageid }}
+          AGENT_ARM64_ID: ${{ steps.agent_arm64.outputs.imageid }}
+          AGENT_VERSION: ${{ steps.meta.outputs.agent }}
+        run: |
+          set -euo pipefail
+          for arch in amd64 arm64; do
+            if [ "$arch" = amd64 ]; then id="$AGENT_AMD64_ID"; else id="$AGENT_ARM64_ID"; fi
+            container=$(docker create --platform "linux/$arch" "$id")
+            docker cp "$container:/usr/local/bin/sekvyr" "$RUNNER_TEMP/agent-image-$arch"
+            docker rm "$container" >/dev/null
+            got=$(sha256sum "$RUNNER_TEMP/agent-image-$arch" | cut -d' ' -f1)
+            echo "$arch: $got"
+            jq -e --arg arch "$arch" --arg got "$got" --arg version "$AGENT_VERSION" \
+              '.version == $version and .files[$arch].sha256 == $got' agent/manifest.json >/dev/null
+          done
 
       # Scan точных local IDs, без remote fallback и без исключения unfixed.
       # Оба gate завершаются ДО login/первого registry write.

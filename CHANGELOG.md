@@ -38,6 +38,13 @@ All notable changes to this project are documented here. The format is based on
 ### Upgrade notes
 
 - No database migration. Nodes update to agent 1.0.6 by themselves.
+- Operator, Helm chart and offline provision tool 0.1.1 match this release:
+  the same code as 0.1.0 built with Go 1.27.5, `golang.org/x/net` 0.64.0 and
+  the other updated `golang.org/x` modules. They are published separately
+  under the `sekvyr-operator-v0.1.1` tag.
+- The Kubernetes agent image 1.0.6 holds the same binary as signed agent 1.0.6
+  and gets Alpine package fixes. It is published under the
+  `sekvyr-agent-v1.0.6` tag; the image was 1.0.3 before.
 
 ## [1.1.5] - 2026-12-08
 
