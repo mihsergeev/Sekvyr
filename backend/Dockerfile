@@ -49,8 +49,8 @@ RUN --network=none \
     cd /tmp/sqlite-artifacts; \
     sha256sum -c SHA256SUMS; \
     cp sekvyr-sqlite-build.rsa.pub /tmp/sqlite-keys/; \
-    apk --no-network --keys-dir /tmp/sqlite-keys verify sqlite-libs-3.54.1-r0.apk; \
-    apk --no-network --keys-dir /tmp/sqlite-keys add /tmp/sqlite-artifacts/sqlite-libs-3.54.1-r0.apk; \
+    apk --no-network --keys-dir /tmp/sqlite-keys verify sqlite-libs-3.54.1-r1.apk; \
+    apk --no-network --keys-dir /tmp/sqlite-keys add /tmp/sqlite-artifacts/sqlite-libs-3.54.1-r1.apk; \
     python /tmp/verify-sqlite.py
 
 WORKDIR /srv

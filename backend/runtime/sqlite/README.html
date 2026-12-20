@@ -7,9 +7,10 @@
 <h2>Входы и артефакты</h2>
 <p>База - выбранный интегратором официальный Python 3.12.16 / Alpine 3.24 с полным digest. Builder и runtime обязаны иметь один target platform. Запускать независимо для linux/amd64 (APK x86_64) и linux/arm64 (APK aarch64); не собирать библиотеку в BUILDPLATFORM и не переносить между архитектурами. Один APKBUILD и одинаковые исходники используются для обеих архитектур.</p>
 <table><tr><th>Вход</th><th>Закрепленное значение</th></tr>
-<tr><td>Пакет</td><td>sqlite-libs 3.54.1-r0</td></tr>
+<tr><td>Пакет</td><td>sqlite-libs 3.54.1-r1</td></tr>
 <tr><td>Autoconf tar.gz SHA-256</td><td><code>926ef8d3eab93fbf6e06011901273eec076b25594a4e1cdadd50c987f4f6d64e</code></td></tr>
 <tr><td>Source zip SHA-256</td><td><code>387e7f6cad4797b17848c07d453dc6606917bb356a6cfe5a3abafd38c240c71b</code></td></tr>
+<tr><td>Патч</td><td><code>CVE-2026-119586.patch</code> из Alpine 3.24 <code>main/sqlite</code> 3.54.1-r1, затрагивает только <code>shell.c</code> (CLI <code>.recover</code>); SHA-512 в APKBUILD</td></tr>
 <tr><td>Source ID</td><td><code>2026-10-16 14:45:20 555e07ef33f69a0957d24d8e555b702464a131d6f1607f4c3c1e4551e8e6ca76</code></td></tr></table>
 <p>Оба полных SHA-512 находятся непосредственно в APKBUILD и проверяются штатным abuild. SQLite source zip нужен для исходной лицензии. Подлинность публичных исходных pin подтверждается отдельно по <a href="https://sqlite.org/download.html">SQLite download</a> и <a href="https://sqlite.org/releaselog/3_54_1.html">release 3.54.1</a>; контрольная сумма сама по себе не доказывает происхождение.</p>
 <h2>Контракт Docker stage</h2>
@@ -22,7 +23,7 @@ RUN --mount=type=tmpfs,target=/tmp/signing \
     SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" sh /build/sqlite/build-apk.sh
 
 # Only these public files are eligible for copying from the builder:
-# /out/sqlite-libs-3.54.1-r0.apk
+# /out/sqlite-libs-3.54.1-r1.apk
 # /out/sekvyr-sqlite-build.rsa.pub
 # /out/build-info.txt and /out/SHA256SUMS</code></pre>
 <p>Builder содержит компилятор, readline headers и abuild. В runtime переносится только libraries APK; CLI, static/dev/doc APK, компилятор, readline и build tree не переносятся. Фактическая runtime closure должна подтверждаться APK metadata и ELF NEEDED: ожидается musl, без зависимости библиотеки от readline.</p>
@@ -36,13 +37,13 @@ RUN --mount=type=tmpfs,target=/tmp/signing \
     cd /tmp/sqlite-artifacts &amp;&amp; \
     sha256sum -c SHA256SUMS &amp;&amp; \
     cp sekvyr-sqlite-build.rsa.pub /tmp/sqlite-keys/ &amp;&amp; \
-    apk --no-network --keys-dir /tmp/sqlite-keys verify sqlite-libs-3.54.1-r0.apk &amp;&amp; \
-    apk --no-network --keys-dir /tmp/sqlite-keys add /tmp/sqlite-artifacts/sqlite-libs-3.54.1-r0.apk
+    apk --no-network --keys-dir /tmp/sqlite-keys verify sqlite-libs-3.54.1-r1.apk &amp;&amp; \
+    apk --no-network --keys-dir /tmp/sqlite-keys add /tmp/sqlite-artifacts/sqlite-libs-3.54.1-r1.apk
 </code></pre>
 <p>Сохранять APK database, package ownership, SONAME и исходную лицензию. Не использовать untrusted install, force-overwrite, ручное удаление .so, shadow в /usr/local или очистку package metadata. Оба mount исчезают после RUN, а установленная библиотека и ее APK metadata остаются. Ошибка dependency resolution должна останавливать сборку.</p>
 <h2>Воспроизводимость и проверка</h2>
 <p>Закреплены исходники, версия, флаги и SOURCE_DATE_EPOCH. Для воспроизводимости payload также нужны digest builder и точные версии всех toolchain packages; build-info.txt фиксирует архитектуру и основные версии, но не заменяет полный builder inventory. Эфемерный случайный signing key меняет подпись и SHA подписанного APK между независимыми сборками. Не называть эти signed artifacts побайтово воспроизводимыми.</p>
-<ol><li>Проверить подпись правильным ключом и отказ с чужим ключом/поврежденным APK, оба target platform; inventory должен показывать ровно sqlite-libs 3.54.1-r0.</li>
+<ol><li>Проверить подпись правильным ключом и отказ с чужим ключом/поврежденным APK, оба target platform; inventory должен показывать ровно sqlite-libs 3.54.1-r1.</li>
 <li>В финальном image запустить <code>python /build/sqlite/verify-runtime.py</code> (тестовый файл можно смонтировать read-only): exact SQLite version/source ID, стандартные compile options, FTS5 prefix query с минимальным отрицательным rowid, foreign keys, фактически загруженная /usr/lib библиотека и ее APK owner. Скрипт выводит только безопасные результаты, использует :memory:.</li>
 <li>Проверить scanelf/readelf у CPython _sqlite3: NEEDED libsqlite3.so.0; исключить другие загружаемые SQLite .so и private signing material во всех слоях, экспортах cache и build context.</li>
 <li>Прогнать SQLite migrations, CRUD/transaction/backup/restore, полный backend suite и PostgreSQL locking/migration suite. Затем реальные TLS/auth/Plain/E2E2 Kubernetes сценарии и UID/GID/drop-privileges/signal/shutdown проверки нового entrypoint.</li>

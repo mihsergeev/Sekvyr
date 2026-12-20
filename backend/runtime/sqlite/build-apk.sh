@@ -43,11 +43,13 @@ printf '%s\n' 'PACKAGER="Sekvyr Project <maintainer@sekvyr.invalid>"' \
 work=$(mktemp -d /tmp/sqlite-build.XXXXXX)
 mkdir -p "$work/sekvyr/sqlite" "$work/packages" "$work/distfiles"
 cp "$source_dir/APKBUILD" "$work/sekvyr/sqlite/APKBUILD"
+# Local patches listed in APKBUILD source; abuild checks their sha512 too.
+cp "$source_dir"/*.patch "$work/sekvyr/sqlite/"
 cd "$work/sekvyr/sqlite"
 # Dependencies are installed in the preceding builder layer. No -r or sudo here.
 # -d suppresses abuild's dependency installation/check; it does not skip hashes.
 abuild -F -d -m -P "$work/packages" -s "$work/distfiles"
-artifact="$work/packages/sekvyr/$arch/sqlite-libs-3.54.1-r0.apk"
+artifact="$work/packages/sekvyr/$arch/sqlite-libs-3.54.1-r1.apk"
 [ -f "$artifact" ] || fail 'Expected SQLite library APK was not produced'
 apk --no-network --keys-dir /tmp/signing/verify-keys verify "$artifact"
 # Same signature-key basename, but different key material: lookup must succeed
@@ -73,10 +75,10 @@ PY
 if apk --no-network --keys-dir /tmp/signing/verify-keys verify /tmp/signing/corrupted.apk >/dev/null 2>&1; then
 	fail 'APK verification accepted corrupted package bytes'
 fi
-install -m644 "$artifact" /out/sqlite-libs-3.54.1-r0.apk
+install -m644 "$artifact" /out/sqlite-libs-3.54.1-r1.apk
 install -m644 "$PACKAGER_PUBKEY" /out/sekvyr-sqlite-build.rsa.pub
 {
-	printf 'package=sqlite-libs-3.54.1-r0\narchitecture=%s\nsource_date_epoch=%s\n' "$arch" "$SOURCE_DATE_EPOCH"
+	printf 'package=sqlite-libs-3.54.1-r1\narchitecture=%s\nsource_date_epoch=%s\n' "$arch" "$SOURCE_DATE_EPOCH"
 	printf 'source_id=2026-10-16 14:45:20 555e07ef33f69a0957d24d8e555b702464a131d6f1607f4c3c1e4551e8e6ca76\n'
 	printf 'abuild='; abuild -V
 	printf 'apk='; apk --version
@@ -84,6 +86,6 @@ install -m644 "$PACKAGER_PUBKEY" /out/sekvyr-sqlite-build.rsa.pub
 } > /out/build-info.txt
 chmod 644 /out/build-info.txt
 cd /out
-sha256sum sqlite-libs-3.54.1-r0.apk sekvyr-sqlite-build.rsa.pub build-info.txt > SHA256SUMS
+sha256sum sqlite-libs-3.54.1-r1.apk sekvyr-sqlite-build.rsa.pub build-info.txt > SHA256SUMS
 chmod 644 SHA256SUMS
 # Private key/config disappear when the RUN tmpfs is unmounted, including on error.

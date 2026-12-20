@@ -59,9 +59,9 @@ def verify():
         raise RuntimeError("SQLite loaded-library path mismatch")
     owner = subprocess.run(["apk", "--legacy-info", "info", "--who-owns", str(library)],
                            capture_output=True, text=True, check=True).stdout.strip()
-    if owner.rsplit(" ", 1)[-1] != "sqlite-libs-3.54.1-r0":
+    if owner.rsplit(" ", 1)[-1] != "sqlite-libs-3.54.1-r1":
         raise RuntimeError("SQLite library APK ownership mismatch")
-    subprocess.run(["apk", "info", "--exists", "sqlite-libs=3.54.1-r0"],
+    subprocess.run(["apk", "info", "--exists", "sqlite-libs=3.54.1-r1"],
                    capture_output=True, check=True)
     return {"sqliteVersion": VERSION, "sourceIdVerified": True,
             "compileOptionsVerified": True, "fts5NegativeRowidRegression": True,
