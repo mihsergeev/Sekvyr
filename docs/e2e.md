@@ -4,7 +4,7 @@
 
 > **Scope: legacy E2E1 and agent 1.0.3.** This page describes that protocol,
 > including its rotation limitations. New E2E2 uses separate APIs in panel
-> `1.1.0` or later and operator/chart `0.1.1`, with independently pinned trust and signed
+> `1.1.0` or later and operator/chart `0.1.2`, with independently pinned trust and signed
 > snapshots/wraps. Panel `1.0.3` and earlier do not provide those APIs. There is
 > no automatic E2E1 migration or reuse of its trust as E2E2 trust; see the
 > [E2E2 guide](../operator/docs/install.en.html).

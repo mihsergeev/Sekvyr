@@ -71,7 +71,7 @@ checks that it stays that way.
 and the panel verifies the signature against the cluster keys. For those who
 already run External Secrets Operator, that path works too.
 
-**Operator.** Operator/chart `0.1.1` requires panel `1.1.0` or later for the E2E2 API;
+**Operator.** Operator/chart `0.1.2` requires panel `1.1.0` or later for the E2E2 API;
 panel `1.0.3` and earlier do not provide it. See
 [installation](operator/docs/install.en.html) and
 [operations](operator/docs/operations.en.html). The Kubernetes agent image
@@ -143,7 +143,7 @@ checkpoint, then synchronizes a Kubernetes Secret for the application.
 [Read the architecture](docs/kubernetes-architecture.md) for the numbered flow,
 each component's purpose, local trusted-host and independent witness/journal
 deployments, optional S3 Object Lock, failure behavior and trust boundaries.
-This path needs panel `1.1.0` or later and operator `0.1.1`; panel `1.0.3` and earlier
+This path needs panel `1.1.0` or later and operator `0.1.2`; panel `1.0.3` and earlier
 do not support it. Kubernetes Secrets contain plaintext, and rollout is an
 explicit opt-in. Production HA or WORM is not provided by default.
 

@@ -363,7 +363,7 @@
 
 ## Чего пока нет
 
-- **Production HA оператора.** Operator/chart `0.1.1` с `SekvyrSecret` и
+- **Production HA оператора.** Operator/chart `0.1.2` с `SekvyrSecret` и
   соответствующая панель `1.2.0` описаны в
   [инструкции по установке](../operator/docs/install.ru.html). Его HA-профиль
   пробный: production WORM-хранилища и независимых доменов отказа нет. Панель
