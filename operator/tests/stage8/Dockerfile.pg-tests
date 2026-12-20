@@ -10,7 +10,7 @@
 #     -t docker.io/library/sekvyr-backend-stage8-tests:<version> --load .
 #
 # Then pin the exported root digest in assets.py (REVIEWED_BACKEND_TEST_IMAGE).
-ARG BACKEND_IMAGE=ghcr.io/mihsergeev/sekvyr-backend@sha256:1f46055378f7e0158e5283310aec26eeac2dba269eebc9a36441ae37db33e5ff
+ARG BACKEND_IMAGE=ghcr.io/mihsergeev/sekvyr-backend@sha256:57bebef7ffc8f3da06aeb8a32ce0584a5f2ab01d41ef6b5a24e6b750b9cdd235
 
 # Same base as the backend runtime stage.
 FROM python:3.12.16-alpine3.24@sha256:e6dae589c1c05976188fd3bd019afd091445fc533ed2ea29001beddc7368a9c8 AS runner
