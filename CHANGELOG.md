@@ -4,6 +4,28 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [1.2.3] - 2026-12-20
+
+### Security
+
+- The bundled SQLite library is rebuilt as 3.54.1-r1 with Alpine's backport
+  for CVE-2026-119586 (command injection through the `.recover` output of the
+  `sqlite3` shell). The image ships only the library, not the shell, so the
+  panel was not exposed; the package release now matches Alpine and the image
+  scan passes again.
+
+### Changed
+
+- Backend dependencies updated: FastAPI 0.168.1, Uvicorn 0.58.0,
+  SQLAlchemy 2.1.10, cryptography 51.0.1, HTTPX 0.29.0, bcrypt 5.1.0 and
+  their pinned dependencies.
+- The backend image uses the refreshed Python 3.12.16 Alpine 3.24 base.
+- Frontend test and lint tools and the pinned GitHub Actions updated.
+
+### Upgrade notes
+
+- No database migration, no `ops` changes. Agent stays 1.0.6.
+
 ## [1.2.2] - 2026-12-16
 
 ### Security
@@ -584,6 +606,7 @@ First public release.
   the panel from source by itself. The agent image for Kubernetes is built for
   amd64 and arm64.
 
+[1.2.3]: https://github.com/mihsergeev/Sekvyr/releases/tag/v1.2.3
 [1.2.2]: https://github.com/mihsergeev/Sekvyr/releases/tag/v1.2.2
 [1.2.1]: https://github.com/mihsergeev/Sekvyr/releases/tag/v1.2.1
 [1.2.0]: https://github.com/mihsergeev/Sekvyr/releases/tag/v1.2.0
