@@ -13,6 +13,9 @@ All notable changes to this project are documented here. The format is based on
   `sqlite3` shell). The image ships only the library, not the shell, so the
   panel was not exposed; the package release now matches Alpine and the image
   scan passes again.
+- The PostgreSQL image upgrades `krb5-libs` to the fixed Alpine package for
+  CVE-2026-137717 (denial of service in the KDC). The panel's PostgreSQL
+  does not run a KDC.
 
 ### Changed
 
