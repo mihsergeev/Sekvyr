@@ -10,6 +10,8 @@ All notable changes to this project are documented here. The format is based on
 
 - Agent 1.0.7: the same code as 1.0.6, rebuilt in the refreshed Go 1.27.5
   Alpine image and signed. Nodes update to it by themselves.
+- The operator tooling and gosu in the PostgreSQL image build in the same
+  refreshed Go 1.27.5 image.
 - The Kubernetes agent image moves to Alpine 3.25. The example manifests use
   `ghcr.io/mihsergeev/sekvyr-agent:1.0.7`.
 
