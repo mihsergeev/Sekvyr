@@ -4,6 +4,21 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [1.2.4] - 2026-12-21
+
+### Changed
+
+- Agent 1.0.7: the same code as 1.0.6, rebuilt in the refreshed Go 1.27.5
+  Alpine image and signed. Nodes update to it by themselves.
+- The Kubernetes agent image moves to Alpine 3.25. The example manifests use
+  `ghcr.io/mihsergeev/sekvyr-agent:1.0.7`.
+
+### Upgrade notes
+
+- No database migration and no changes to the host scripts in `ops`. After
+  the upgrade the panel serves agent 1.0.7; agents on nodes update on their
+  next check.
+
 ## [1.2.3] - 2026-12-20
 
 ### Security
@@ -609,6 +624,7 @@ First public release.
   the panel from source by itself. The agent image for Kubernetes is built for
   amd64 and arm64.
 
+[1.2.4]: https://github.com/mihsergeev/Sekvyr/releases/tag/v1.2.4
 [1.2.3]: https://github.com/mihsergeev/Sekvyr/releases/tag/v1.2.3
 [1.2.2]: https://github.com/mihsergeev/Sekvyr/releases/tag/v1.2.2
 [1.2.1]: https://github.com/mihsergeev/Sekvyr/releases/tag/v1.2.1

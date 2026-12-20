@@ -4,7 +4,7 @@
 # тот же Go и те же флаги, поэтому хеш совпадает с подписанным manifest.json.
 # Сборка идет на платформе сборщика, а GOARCH берется из целевой: без этого
 # arm64 собирался бы в эмуляции, долго и тем же самым результатом.
-FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:5f45016684b61f62471a0fb44e9f5db16a4583df2cd2897c8e601123415c124d AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS build
 ARG TARGETARCH
 WORKDIR /src
 COPY . ./
@@ -14,7 +14,7 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH \
 
 # alpine, а не scratch: --on-change выполняется через /bin/sh, а корневые
 # сертификаты для TLS к панели в alpine уже есть.
-FROM alpine:3.24@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 # Fixes for the packages of the pinned base (openssl, busybox). The agent
 # binary comes from the build stage and does not change.
 RUN apk upgrade --no-cache
