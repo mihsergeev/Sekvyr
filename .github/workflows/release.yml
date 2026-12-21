@@ -13,7 +13,10 @@ name: Release
 # Образ, который отвечал бы 500 вместо агента, выпускать нельзя.
 #
 # Права токена выдаются заданиям по отдельности: проверка только читает, а
-# писать в реестр может только публикация и только после проверки.
+# писать в реестр может только публикация и только после проверки. Она же
+# подписывает происхождение (SLSA provenance) опубликованного образа агента:
+# индекса и обеих архитектур, чтобы gh attestation verify проходил и по тегу,
+# и по digest одной платформы.
 
 on:
   push:
@@ -104,6 +107,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+      attestations: write
+      id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -254,6 +259,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Push scanned agent platforms and compose their immutable manifest
+        id: push
         if: steps.meta.outputs.version == steps.meta.outputs.agent
         env:
           OWNER: ${{ steps.meta.outputs.owner }}
@@ -296,3 +302,37 @@ jobs:
           tags=(--tag "$repository:$AGENT_VERSION")
           if [ "$FINAL" = true ]; then tags+=(--tag "$repository:latest"); fi
           docker buildx imagetools create "${tags[@]}" "$amd64" "$arm64"
+          # The index that the version tag now names must hold exactly the two
+          # pushed platforms; its digest is what gets attested.
+          index=$(docker buildx imagetools inspect "$repository:$AGENT_VERSION" --format '{{json .Manifest}}')
+          jq -e --arg amd64 "${amd64##*@}" --arg arm64 "${arm64##*@}" '
+            ([.manifests[] | select(.platform.os == "linux") |
+              {(.platform.architecture): .digest}] | add) == {amd64: $amd64, arm64: $arm64}' \
+            <<<"$index" >/dev/null
+          digest=$(jq -er '.digest' <<<"$index")
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          {
+            echo "repository=$repository"
+            echo "index=$digest"
+            echo "amd64=${amd64##*@}"
+            echo "arm64=${arm64##*@}"
+          } >> "$GITHUB_OUTPUT"
+
+      # Provenance stays in the repository's attestation store, as for the
+      # panel images: gh attestation verify oci://ghcr.io/<owner>/sekvyr-agent:<version>
+      # --repo <owner>/Sekvyr --source-ref refs/tags/sekvyr-agent-v<version>.
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        if: steps.meta.outputs.version == steps.meta.outputs.agent
+        with:
+          subject-name: ${{ steps.push.outputs.repository }}
+          subject-digest: ${{ steps.push.outputs.index }}
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        if: steps.meta.outputs.version == steps.meta.outputs.agent
+        with:
+          subject-name: ${{ steps.push.outputs.repository }}
+          subject-digest: ${{ steps.push.outputs.amd64 }}
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        if: steps.meta.outputs.version == steps.meta.outputs.agent
+        with:
+          subject-name: ${{ steps.push.outputs.repository }}
+          subject-digest: ${{ steps.push.outputs.arm64 }}

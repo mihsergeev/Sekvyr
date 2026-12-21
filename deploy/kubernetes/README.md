@@ -41,7 +41,10 @@ before the application starts, a sidecar keeps it fresh. The image
 `ghcr.io/mihsergeev/sekvyr-agent` holds the same signed agent the panel gives to
 servers. It does not update itself in a pod (`--no-update`): select a separately
 reviewed image digest. Review the YAML example before applying it; a floating
-tag is not a reproducible pin.
+tag is not a reproducible pin. Images from agent 1.0.8 on carry build provenance:
+`gh attestation verify oci://ghcr.io/mihsergeev/sekvyr-agent@<digest> --repo
+mihsergeev/Sekvyr --source-ref refs/tags/sekvyr-agent-v<version>
+--deny-self-hosted-runners`.
 
 A successful sync at the example's interval normally reaches the file in about
 a minute; network failures do not offer that deadline. The application sees it

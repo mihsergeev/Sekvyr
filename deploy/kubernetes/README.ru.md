@@ -42,7 +42,10 @@ kubectl get --raw /.well-known/openid-configuration  # public issuer metadata
 `ghcr.io/mihsergeev/sekvyr-agent` тот же подписанный агент, что панель раздает
 серверам. В поде он сам не обновляется (`--no-update`): выбирайте отдельно
 проверенный image digest. Сверяйте YAML-пример перед применением; плавающий tag
-не является воспроизводимым pin.
+не является воспроизводимым pin. У образов начиная с агента 1.0.8 есть
+аттестация сборки: `gh attestation verify
+oci://ghcr.io/mihsergeev/sekvyr-agent@<digest> --repo mihsergeev/Sekvyr
+--source-ref refs/tags/sekvyr-agent-v<version> --deny-self-hosted-runners`.
 
 При успешной синхронизации с интервалом из примера правка обычно доезжает до
 файла примерно за минуту; сетевой отказ не дает такого срока. Приложение видит
