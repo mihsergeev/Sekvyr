@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
+import { Fragment, memo, useCallback, useEffect, useRef, useState } from 'react'
 import {
   exportEnv,
   importEnv,
@@ -23,6 +23,8 @@ import { copyToClipboard, forgetLater } from './clipboard'
 import { diffCounts, lineDiff, type DiffLine } from './diff'
 import { useDialogs } from './Dialogs'
 import { useI18n } from './i18n'
+import { fromField, mixedLineEnds, toField } from './lineEnds'
+import { ModalBackdrop } from './ModalBackdrop'
 import { useEscape } from './useEscape'
 import { useLeave } from './useLeave'
 import { useOperationScope } from './useOperationScope'
@@ -91,7 +93,10 @@ export function SecretEditor({
   const { t } = useI18n()
   const [name, setName] = useState(secret?.name ?? '')
   const [path, setPath] = useState(secret?.path ?? '/')
-  const [value, setValue] = useState(resume?.value ?? '')
+  // Значение, от которого идет правка, как оно лежит на сервере: в поле у него
+  // другие переводы строк, и при сохранении возвращаются исходные.
+  const [original, setOriginal] = useState(resume?.value ?? '')
+  const [value, setValue] = useState(toField(resume?.value ?? ''))
   // Человек что-то ввел сам. Пока нет, пустое поле без загруженного значения
   // значит "не знаю, что там", а не "сделать пустым".
   const [touched, setTouched] = useState(Boolean(resume))
@@ -108,6 +113,10 @@ export function SecretEditor({
     resume ? { current: resume.current, theirs: null } : null,
   )
   const [showDiff, setShowDiff] = useState(false)
+  // Значение убрано с экрана по таймеру, как в списке.
+  const [hidden, setHidden] = useState(false)
+  // Который раз читаем значение: "Показать снова" читает его заново.
+  const [reads, setReads] = useState(0)
   const [error, setError] = useState(
     resume ? t('Ключ изменили, пока вы его правили: ваша правка не записана') : '',
   )
@@ -115,8 +124,21 @@ export function SecretEditor({
   // Escape и переход по разделам с набранным спрашивают: раньше они молча
   // выбрасывали правку.
   const dirty = touched || comment.trim() !== '' || (!secret && name.trim() !== '')
-  const leave = useLeave(dirty && !busy, onClose)
+  const leave = useLeave(dirty, onClose, busy)
   useEscape(leave)
+
+  // Открытое и нетронутое значение не висит на экране вечно: окно, забытое
+  // открытым, показывало бы его сутками. Начатую правку таймер не трогает.
+  const calm = Boolean(secret && read) && !loading && !loadFailed && !hidden && !dirty && !busy
+  useEffect(() => {
+    if (!calm) return
+    const timer = window.setTimeout(() => {
+      setHidden(true)
+      setValue('')
+      setOriginal('')
+    }, HIDE_AFTER_MS)
+    return () => window.clearTimeout(timer)
+  }, [calm])
 
   const readRef = useRef(read)
   readRef.current = read
@@ -136,7 +158,7 @@ export function SecretEditor({
   useEffect(() => {
     const { secret: key, resume: back } = opening.current
     if (!key) return
-    if (back) {
+    if (back && reads === 0) {
       fetchTheirs(key.name, key.path, back.current)
       return
     }
@@ -146,20 +168,23 @@ export function SecretEditor({
     fetchValue(key.name, key.path)
       .then((current) => {
         if (!alive) return
-        setValue(current.value)
+        setValue(toField(current.value))
+        setOriginal(current.value)
         if (!key.inherited_from) setBase(current.version)
+        setHidden(false)
         setLoading(false)
       })
       .catch((e) => {
         if (!alive) return
         setError(err(e))
         setLoadFailed(true)
+        setHidden(false)
         setLoading(false)
       })
     return () => {
       alive = false
     }
-  }, [fetchTheirs])
+  }, [fetchTheirs, reads])
 
   // Значения не видно: нет права читать или загрузка не удалась.
   const blind = Boolean(secret) && (!read || loadFailed)
@@ -175,7 +200,7 @@ export function SecretEditor({
       await save({
         name: keyName,
         path: keyPath,
-        value,
+        value: fromField(original, value),
         comment,
         expected_version: clash ? clash.current : base,
       })
@@ -196,7 +221,8 @@ export function SecretEditor({
   // Отказаться от своей правки и продолжить с того, что записали без нас.
   function takeTheirs() {
     if (!clash || clash.theirs === null) return
-    setValue(clash.theirs)
+    setValue(toField(clash.theirs))
+    setOriginal(clash.theirs)
     setBase(clash.current)
     setTouched(false)
     setClash(null)
@@ -205,7 +231,7 @@ export function SecretEditor({
   }
 
   return (
-    <div className="modal-backdrop">
+    <ModalBackdrop>
       <div
         className="card modal modal-wide stack"
         role="dialog" aria-modal="true"
@@ -237,7 +263,22 @@ export function SecretEditor({
             </label>
           </div>
         )}
-        <label>
+        {hidden && (
+          <div className="row-actions">
+            <p className="muted">{t('Значение скрыто: окно долго стояло без правок.')}</p>
+            <button
+              className="ghost small-btn"
+              disabled={loading}
+              onClick={() => {
+                setLoading(true)
+                setReads((n) => n + 1)
+              }}
+            >
+              {t('Показать снова')}
+            </button>
+          </div>
+        )}
+        <label hidden={hidden}>
           {t('Значение')}
           {/* textarea, а не input: в секретах живут ключи в несколько строк, и
               однострочное поле молча съедало бы переносы */}
@@ -255,6 +296,11 @@ export function SecretEditor({
             rows={rowsFor(value)}
           />
         </label>
+        {touched && mixedLineEnds(original) && (
+          <p className="muted small">
+            {t('В значении разные переводы строк (CRLF и LF). После сохранения все станут LF.')}
+          </p>
+        )}
         {/* Без этой строки пустое поле читалось как "значение пустое", и его
             сохраняли, стирая настоящее. */}
         {blind && (
@@ -296,19 +342,19 @@ export function SecretEditor({
             {showDiff && clash.theirs !== null && (
               <>
                 <p className="muted small">{t('Чем ваше значение отличается от действующего:')}</p>
-                <DiffView lines={lineDiff(clash.theirs, value)} />
+                <DiffView lines={lineDiff(toField(clash.theirs), value)} />
               </>
             )}
           </div>
         )}
         <div className="row-actions dialog-actions">
-          <button className="ghost" onClick={leave}>
+          <button className="ghost" onClick={leave} disabled={busy}>
             {t('Отмена')}
           </button>
           <button
             className={clash ? 'danger-btn' : undefined}
             onClick={submit}
-            disabled={busy || loading || (!secret && !name.trim()) || (blind && !touched)}
+            disabled={busy || loading || hidden || (!secret && !name.trim()) || (blind && !touched)}
           >
             {clash
               ? clash.current === 0
@@ -318,7 +364,7 @@ export function SecretEditor({
           </button>
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   )
 }
 
@@ -490,7 +536,7 @@ export function HistoryModal({
   }
 
   return (
-    <div className="modal-backdrop">
+    <ModalBackdrop>
       <div className="card modal modal-wide stack" role="dialog" aria-modal="true" aria-label={`${t('История')}: ${secret.name}`}>
         <h3>
           {t('История')}: {secret.name}
@@ -573,7 +619,7 @@ export function HistoryModal({
           </button>
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   )
 }
 
@@ -618,6 +664,20 @@ function DiffView({ lines }: { lines: DiffLine[] }) {
 
 // ---------------------------------------------------------------- импорт
 
+/** Текст файла .env. null - кодировка не распознана: file.text() молча ставит
+ *  на место таких букв знаки замены, и они уходили в значения. */
+export function decodeEnvFile(bytes: ArrayBuffer): string | null {
+  const [a, b] = new Uint8Array(bytes)
+  const encoding = a === 0xff && b === 0xfe ? 'utf-16le' : a === 0xfe && b === 0xff ? 'utf-16be' : 'utf-8'
+  try {
+    const text = new TextDecoder(encoding, { fatal: true }).decode(bytes)
+    // UTF-16 без метки читается как UTF-8 с нулями между буквами.
+    return text.includes('\0') ? null : text
+  } catch {
+    return null
+  }
+}
+
 export function ImportModal({
   envId,
   onClose,
@@ -635,7 +695,7 @@ export function ImportModal({
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   // Вставленный и еще не импортированный текст: Escape спрашивает.
-  const leave = useLeave(Boolean(text.trim()) && !result && !busy, onClose)
+  const leave = useLeave(Boolean(text.trim()) && !result, onClose, busy)
   useEscape(leave)
 
   async function submit() {
@@ -659,7 +719,7 @@ export function ImportModal({
   }
 
   return (
-    <div className="modal-backdrop">
+    <ModalBackdrop>
       <div className="card modal modal-wide stack" role="dialog" aria-modal="true" aria-label={t('Импорт .env')}>
         <h3>{t('Импорт .env')}</h3>
         <label className="file-pick">
@@ -668,11 +728,21 @@ export function ImportModal({
             type="file"
             accept=".env,.txt,text/plain"
             onChange={(e) => {
-              const file = e.target.files?.[0]
+              const input = e.target
+              const file = input.files?.[0]
               if (!file) return
               // Читаем в браузере: файл с секретами незачем гонять на сервер
               // отдельным запросом, содержимое и так уедет туда при импорте.
-              void file.text().then(setText)
+              void file.arrayBuffer().then((bytes) => {
+                const content = decodeEnvFile(bytes)
+                if (content === null) {
+                  input.value = ''
+                  setError(t('Файл не в UTF-8: значения из него записались бы испорченными. Сохраните его в UTF-8 и выберите снова.'))
+                  return
+                }
+                setError('')
+                setText(content)
+              })
             }}
           />
         </label>
@@ -710,7 +780,7 @@ export function ImportModal({
         {error && <p className="form-error">{error}</p>}
         {result && <p className="muted small">{result}</p>}
         <div className="row-actions dialog-actions">
-          <button className="ghost" onClick={leave}>
+          <button className="ghost" onClick={leave} disabled={busy}>
             {t('Закрыть')}
           </button>
           <button onClick={submit} disabled={busy || !text.trim()}>
@@ -718,7 +788,7 @@ export function ImportModal({
           </button>
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   )
 }
 
@@ -732,6 +802,98 @@ export function ImportModal({
  * ключ, приходилось искать его глазами среди сотни. Список полей решает обе
  * задачи, а файл по-прежнему можно скачать кнопкой.
  */
+const id = (row: { path: string; name: string }) => `${row.path}:${row.name}`
+
+/* Строка "ключ - значение". Своим компонентом с memo: при полутора тысячах
+ * ключей каждая набранная буква перерисовывала все строки окна. */
+const BulkRow = memo(function BulkRow({
+  row,
+  draft,
+  clashed,
+  canWrite,
+  onDraft,
+}: {
+  row: SecretValueRow
+  draft: string
+  clashed: boolean
+  canWrite: boolean
+  onDraft: (key: string, text: string) => void
+}) {
+  const { t } = useI18n()
+  const changed = draft !== toField(row.value)
+  // Куда поставить курсор в поле, которое после вставки стало многострочным:
+  // это уже другой элемент, и фокус он сам не получит.
+  const caret = useRef<number | null>(null)
+  const change = (text: string) => onDraft(id(row), text)
+  return (
+    // Строка - своя сетка на колонках папки: так у пары "ключ - значение" есть
+    // граница, а колонки остаются общими.
+    <div
+      className={`bulk-row${draft.includes('\n') ? ' bulk-row-multi' : ''}${changed ? ' bulk-row-changed' : ''}`}
+    >
+      <span className="bulk-name mono">
+        {row.name}
+        {row.inherited_from && <span className="tag tag-muted">{serverText(row.inherited_from)}</span>}
+        {changed && (
+          <span className={clashed ? 'tag tag-deny' : 'tag'}>
+            {clashed ? t('изменили без вас') : t('изменено')}
+          </span>
+        )}
+        {changed && mixedLineEnds(row.value) && (
+          <span
+            className="tag tag-muted"
+            title={t('В значении разные переводы строк (CRLF и LF). После сохранения все станут LF.')}
+          >
+            CRLF → LF
+          </span>
+        )}
+      </span>
+      {/* Однострочное значение - обычное поле: у textarea в одну строку всегда
+          торчит полоса прокрутки, и ряд из сотни таких полос выглядит как
+          решетка. */}
+      {draft.includes('\n') ? (
+        <textarea
+          ref={(el) => {
+            if (!el || caret.current === null) return
+            el.focus()
+            el.setSelectionRange(caret.current, caret.current)
+            caret.current = null
+          }}
+          className="value-input"
+          rows={rowsForInline(draft)}
+          value={draft}
+          readOnly={!canWrite}
+          spellCheck={false}
+          autoComplete="off"
+          wrap="off"
+          onChange={(e) => change(e.target.value)}
+        />
+      ) : (
+        <input
+          className="value-input"
+          value={draft}
+          readOnly={!canWrite}
+          spellCheck={false}
+          autoComplete="off"
+          onChange={(e) => change(e.target.value)}
+          onPaste={(e) => {
+            // Однострочное поле заменило бы переносы пробелами, и ключ PEM
+            // сохранился бы испорченным. Перенос только в конце - след
+            // копирования, а не часть значения.
+            const pasted = toField(e.clipboardData.getData('text')).replace(/\n+$/, '')
+            if (!canWrite || !pasted.includes('\n')) return
+            e.preventDefault()
+            const { selectionStart, selectionEnd } = e.currentTarget
+            const from = selectionStart ?? draft.length
+            caret.current = from + pasted.length
+            change(draft.slice(0, from) + pasted + draft.slice(selectionEnd ?? from))
+          }}
+        />
+      )}
+    </div>
+  )
+})
+
 export function BulkEditModal({
   envId,
   subject,
@@ -767,14 +929,17 @@ export function BulkEditModal({
   const [stale, setStale] = useState<Record<string, Clash>>({})
   const [showDiff, setShowDiff] = useState(false)
 
-  const id = (row: { path: string; name: string }) => `${row.path}:${row.name}`
+  const edit = useCallback(
+    (key: string, text: string) => setDraft((prev) => ({ ...prev, [key]: text })),
+    [],
+  )
 
   const fetchAll = useCallback(() => {
     setLoading(true)
     readAllValues(envId)
       .then((values) => {
         setRows(values)
-        setDraft(Object.fromEntries(values.map((row) => [id(row), row.value])))
+        setDraft(Object.fromEntries(values.map((row) => [id(row), toField(row.value)])))
         setStale({})
         setHidden(false)
       })
@@ -789,12 +954,12 @@ export function BulkEditModal({
     fetchAll()
   }, [fetchAll])
 
-  const changed = rows.filter((row) => draft[id(row)] !== row.value)
+  const changed = rows.filter((row) => draft[id(row)] !== toField(row.value))
   // Спорные - только пока в них остается своя правка.
   const staleRows = changed.filter((row) => stale[id(row)])
   const fresh = changed.length - staleRows.length
 
-  const leave = useLeave(changed.length > 0 && !busy, onClose)
+  const leave = useLeave(changed.length > 0, onClose, busy)
   useEscape(leave)
 
   // Значения не висят на экране вечно, как и в списке: без несохраненных
@@ -845,7 +1010,7 @@ export function BulkEditModal({
             putSecret(envId, {
               name: row.name,
               path: row.path,
-              value: draft[id(row)],
+              value: fromField(row.value, draft[id(row)]),
               expected_version:
                 stale[id(row)]?.current ?? (row.inherited_from ? 0 : row.version),
             }),
@@ -877,13 +1042,13 @@ export function BulkEditModal({
           const version = written.get(id(row))
           return version === undefined
             ? row
-            : { ...row, value: draft[id(row)], version, inherited_from: undefined }
+            : { ...row, value: fromField(row.value, draft[id(row)]), version, inherited_from: undefined }
         }),
       )
       if (proposed.size) {
         setDraft((prev) => {
           const next = { ...prev }
-          for (const row of rows) if (proposed.has(id(row))) next[id(row)] = row.value
+          for (const row of rows) if (proposed.has(id(row))) next[id(row)] = toField(row.value)
           return next
         })
       }
@@ -914,7 +1079,7 @@ export function BulkEditModal({
       if (!row || clash.current === 0) continue
       try {
         const now = await readSecret(envId, row.name, row.path)
-        if (now.value === draft[key]) {
+        if (toField(now.value) === draft[key]) {
           setRows((prev) =>
             prev.map((one) =>
               id(one) === key
@@ -951,7 +1116,7 @@ export function BulkEditModal({
     )
     setDraft((prev) => {
       const next = { ...prev }
-      for (const row of taken) next[id(row)] = stale[id(row)].theirs as string
+      for (const row of taken) next[id(row)] = toField(stale[id(row)].theirs as string)
       return next
     })
     setStale((prev) => {
@@ -997,7 +1162,7 @@ export function BulkEditModal({
   const anyTheirs = staleRows.some((row) => stale[id(row)].theirs !== null)
 
   return (
-    <div className="modal-backdrop">
+    <ModalBackdrop>
       <div className="card modal modal-full stack" role="dialog" aria-modal="true" aria-label={t('Все значения')}>
         <h3>
           {t('Все значения')} <span className="muted">· {subject}</span>
@@ -1030,56 +1195,14 @@ export function BulkEditModal({
                     ключей через полэкрана. */}
                 <div className="bulk-grid">
                 {items.map((row) => (
-                  // Строка - своя сетка на колонках папки: так у пары "ключ -
-                  // значение" есть граница, а колонки остаются общими.
-                  <div
+                  <BulkRow
                     key={id(row)}
-                    className={`bulk-row${
-                      (draft[id(row)] ?? '').includes('\n') ? ' bulk-row-multi' : ''
-                    }${draft[id(row)] !== row.value ? ' bulk-row-changed' : ''}`}
-                  >
-                    <span className="bulk-name mono">
-                      {row.name}
-                      {row.inherited_from && (
-                        <span className="tag tag-muted">{serverText(row.inherited_from)}</span>
-                      )}
-                      {stale[id(row)] && draft[id(row)] !== row.value ? (
-                        <span className="tag tag-deny">{t('изменили без вас')}</span>
-                      ) : (
-                        draft[id(row)] !== row.value && (
-                          <span className="tag">{t('изменено')}</span>
-                        )
-                      )}
-                    </span>
-                    {/* Однострочное значение - обычное поле: у textarea в одну
-                        строку всегда торчит полоса прокрутки, и ряд из сотни
-                        таких полос выглядит как решетка. */}
-                    {(draft[id(row)] ?? '').includes('\n') ? (
-                      <textarea
-                        className="value-input"
-                        rows={rowsForInline(draft[id(row)] ?? '')}
-                        value={draft[id(row)] ?? ''}
-                        readOnly={!canWrite}
-                        spellCheck={false}
-                        autoComplete="off"
-                        wrap="off"
-                        onChange={(e) =>
-                          setDraft((prev) => ({ ...prev, [id(row)]: e.target.value }))
-                        }
-                      />
-                    ) : (
-                      <input
-                        className="value-input"
-                        value={draft[id(row)] ?? ''}
-                        readOnly={!canWrite}
-                        spellCheck={false}
-                        autoComplete="off"
-                        onChange={(e) =>
-                          setDraft((prev) => ({ ...prev, [id(row)]: e.target.value }))
-                        }
-                      />
-                    )}
-                  </div>
+                    row={row}
+                    draft={draft[id(row)] ?? ''}
+                    clashed={Boolean(stale[id(row)])}
+                    canWrite={canWrite}
+                    onDraft={edit}
+                  />
                 ))}
                 </div>
               </div>
@@ -1122,7 +1245,7 @@ export function BulkEditModal({
                 return (
                   <div key={id(row)} className="stack-tight">
                     <p className="mono small">{row.name}</p>
-                    <DiffView lines={lineDiff(theirs, draft[id(row)] ?? '')} />
+                    <DiffView lines={lineDiff(toField(theirs), draft[id(row)] ?? '')} />
                   </div>
                 )
               })}
@@ -1140,7 +1263,7 @@ export function BulkEditModal({
               </button>
             </>
           )}
-          <button className="ghost" onClick={leave}>
+          <button className="ghost" onClick={leave} disabled={busy}>
             {t('Закрыть')}
           </button>
           {canWrite && !refused && !hidden && (
@@ -1154,7 +1277,7 @@ export function BulkEditModal({
           )}
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   )
 }
 
@@ -1213,7 +1336,7 @@ export function SpreadModal({
   }
 
   return (
-    <div className="modal-backdrop">
+    <ModalBackdrop>
       <div className="card modal stack" role="dialog" aria-modal="true" aria-label={t('Скопировать в другие окружения')}>
         <h3>{t('Скопировать в другие окружения')}</h3>
         <p className="muted small">
@@ -1281,6 +1404,6 @@ export function SpreadModal({
           )}
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   )
 }

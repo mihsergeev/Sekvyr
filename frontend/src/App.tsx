@@ -34,6 +34,7 @@ import { UsersPage } from './UsersPage'
 import { VaultPage } from './VaultPage'
 import { useDialogs } from './Dialogs'
 import { useI18n } from './i18n'
+import { IDLE_KEY, idleExpired, idleLimit, lastActive, markActive } from './idle'
 import { useEscape } from './useEscape'
 import { setTimeZone } from './time'
 import { forgetAllKeys } from './e2e'
@@ -52,12 +53,6 @@ const THEME_KEY = 'sekvyr_theme'
 
 // Вторая клавиша перехода после "g". Буквы русские и латинские сразу: панель
 // открывают с любой раскладкой, и переключать её ради перехода - издевательство.
-// Через сколько минут бездействия закрывать сессию: ключ в хранилище браузера.
-const IDLE_KEY = 'sekvyr_idle_minutes'
-// Когда человек последний раз что-то делал в любой из вкладок панели. Без
-// общей отметки вкладка, забытая в фоне, выходила по бездействию и уносила
-// сессию у той, в которой работали: токен у них один.
-const ACTIVE_KEY = 'sekvyr_active_at'
 
 type Section = Exclude<View['kind'], 'project' | 'env' | 'server'>
 
@@ -258,10 +253,7 @@ export default function App() {
   const [changingPassword, setChangingPassword] = useState(false)
   const [about, setAbout] = useState(false)
   const [hotkeys, setHotkeys] = useState(false)
-  const [idleMinutes, setIdleMinutes] = useState(() => {
-    const saved = Number(localStorage.getItem(IDLE_KEY) ?? '0')
-    return Number.isFinite(saved) && saved > 0 ? saved : 0
-  })
+  const [idleMinutes, setIdleMinutes] = useState(idleLimit)
   // Палитра перехода: одно поле, в котором ищется вся панель.
   const [palette, setPalette] = useState(false)
   const [twoFactor, setTwoFactor] = useState(false)
@@ -278,6 +270,9 @@ export default function App() {
     setSealed(sealed)
   }, [])
   const load = useCallback(async () => {
+    // Срок бездействия мог выйти, пока панель была закрыта. Проверяем до
+    // первого запроса: дальше отметка обновится, и прошлое уже не узнать.
+    if (idleExpired()) setToken(null)
     const session = sessionStamp()
     const revision = ++loadRevision.current
     const current = () => revision === loadRevision.current && isCurrentSession(session)
@@ -397,23 +392,13 @@ export default function App() {
       // Не на каждое движение: запись в хранилище будит все вкладки.
       if (last - shared < 5_000) return
       shared = last
-      try {
-        localStorage.setItem(ACTIVE_KEY, String(last))
-      } catch {
-        // Хранилище закрыто: считаем по своей вкладке, как раньше.
-      }
+      markActive(last)
     }
     // Срок вышел - выход. true - сессию только что закрыли. Чужую сессию
     // (токен уже сменился, эффект вот-вот пересоздастся) не трогаем.
     const expire = () => {
       if (!isCurrentSession(session)) return false
-      let other = 0
-      try {
-        other = Number(localStorage.getItem(ACTIVE_KEY) ?? 0) || 0
-      } catch {
-        other = 0
-      }
-      if (Date.now() - Math.max(last, other) < idleMinutes * 60_000) return false
+      if (Date.now() - Math.max(last, lastActive()) < idleMinutes * 60_000) return false
       // Без отзыва на сервере: он закрыл бы и сессии этой учетки на других
       // устройствах из-за того, что здесь простояла одна вкладка. Токен из
       // этого браузера уходит и так.

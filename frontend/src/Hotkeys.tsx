@@ -1,5 +1,6 @@
 import { Fragment } from 'react'
 import { useI18n } from './i18n'
+import { ModalBackdrop } from './ModalBackdrop'
 import { useEscape } from './useEscape'
 
 /* Что умеет клавиатура.
@@ -36,7 +37,7 @@ export function Hotkeys({ onClose, canNavigate }: {
   const available = ROWS.filter(([keys]) => !keys.startsWith('g ') || canNavigate(keys.slice(2)))
 
   return (
-    <div className="modal-backdrop">
+    <ModalBackdrop>
       <div className="card modal stack" role="dialog" aria-modal="true" aria-label={t('Сочетания клавиш')}>
         <h3>{t('Сочетания клавиш')}</h3>
         <p className="muted small">
@@ -56,6 +57,6 @@ export function Hotkeys({ onClose, canNavigate }: {
           </button>
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   )
 }

@@ -85,8 +85,13 @@ export function AuditPage() {
     [t],
   )
 
+  // Ответы приходят не в том порядке, в каком ушли запросы: действует только
+  // последний, иначе список от прежнего поиска ложился под новый.
+  const asked = useRef(0)
   const load = useCallback(
     async (needle: string, offset = 0, only = kind, within = period) => {
+      const mine = ++asked.current
+      const current = () => mine === asked.current
       try {
         const page = await listAudit({
           offset,
@@ -96,6 +101,7 @@ export function AuditPage() {
             only === 'denied' ? [...DENIED] : only === 'sensitive' ? [...SENSITIVE] : [],
           days: within,
         })
+        if (!current()) return
         setTotal(page.total)
         // Страницы считаются от свежих записей, а новые события приходят как
         // раз сверху: следующая страница начинается с уже показанных строк.
@@ -107,10 +113,12 @@ export function AuditPage() {
         })
         setError('')
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err))
+        if (current()) setError(err instanceof Error ? err.message : String(err))
       } finally {
-        setReady(true)
-        setMore(false)
+        if (current()) {
+          setReady(true)
+          setMore(false)
+        }
       }
     },
     [codesFor, kind, period],
@@ -119,9 +127,9 @@ export function AuditPage() {
   // Обновляем сам, но только пока человек смотрит первую страницу: если он
   // догрузил еще сотни, вернуть его к началу - хуже, чем показать несвежее.
   const refresh = useCallback(() => {
-    if (entries.length > 100) return
+    if (entries.length > 100 || more) return
     void load(filterRef.current, 0)
-  }, [entries.length, load])
+  }, [entries.length, more, load])
 
   usePoll(refresh, 30_000)
 
@@ -383,7 +391,7 @@ export function AuditPage() {
                 <span className="mono small muted audit-time" title={formatDateTime(e.ts)}>
                   {formatTime(e.ts)}
                 </span>
-                <span className="audit-actor" title={e.actor}>
+                <span className="audit-actor" title={serverText(e.actor)}>
                   {serverText(e.actor)}
                 </span>
                 <span className="audit-action" title={e.action}>
@@ -392,7 +400,7 @@ export function AuditPage() {
                 <span className="audit-target mono small" title={e.target}>
                   {e.target}
                 </span>
-                <span className="muted small audit-detail" title={e.detail}>
+                <span className="muted small audit-detail" title={serverText(e.detail)}>
                   {serverText(e.detail)}
                 </span>
                 <span className="mono small muted audit-ip">{e.ip}</span>

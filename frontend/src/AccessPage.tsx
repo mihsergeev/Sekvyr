@@ -23,6 +23,7 @@ import { useDialogs } from './Dialogs'
 import { ErrorNote, Skeleton } from './Notes'
 import { plural, useI18n } from './i18n'
 import { Choice } from './PickInput'
+import { ModalBackdrop } from './ModalBackdrop'
 import { useEscape } from './useEscape'
 import { endOfDay, formatDate } from './time'
 
@@ -659,7 +660,7 @@ export function AccessPage({
       )}
 
       {granting && (
-        <div className="modal-backdrop">
+        <ModalBackdrop>
           <div className="card modal grant-modal stack" role="dialog" aria-modal="true" aria-label={t('Выдать доступ')}>
             <h3>{t('Выдать доступ')}</h3>
 
@@ -798,7 +799,7 @@ export function AccessPage({
               </button>
             </div>
           </div>
-        </div>
+        </ModalBackdrop>
       )}
     </div>
   )

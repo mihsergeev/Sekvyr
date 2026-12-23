@@ -4,6 +4,7 @@ import App from './App.tsx'
 import './App.css'
 import './index.css'
 import { DialogProvider } from './Dialogs'
+import { ErrorBoundary } from './ErrorBoundary'
 import { I18nProvider } from './i18n'
 
 // Темная тема действует по умолчанию. Явный выбор применяем до рендера.
@@ -14,9 +15,11 @@ if (localStorage.getItem('sekvyr_theme') === 'light') {
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <I18nProvider>
-      <DialogProvider>
-        <App />
-      </DialogProvider>
+      <ErrorBoundary>
+        <DialogProvider>
+          <App />
+        </DialogProvider>
+      </ErrorBoundary>
     </I18nProvider>
   </StrictMode>,
 )

@@ -3,6 +3,7 @@ import { readAllValues, type SecretValueRow } from './api'
 import { copyToClipboard, forgetLater } from './clipboard'
 import {
   buildTree,
+  clashing,
   printTree,
   printTreePhp,
   sectionPhp,
@@ -12,6 +13,7 @@ import {
 } from './configTree'
 import { useI18n } from './i18n'
 import { HIDE_AFTER_MS } from './SecretModals'
+import { ModalBackdrop } from './ModalBackdrop'
 import { useEscape } from './useEscape'
 import { useOperationScope } from './useOperationScope'
 
@@ -119,6 +121,7 @@ export function ConfigViewModal({
 
   const groups = useMemo(() => sections(rows.filter((row) => !path || row.path === path)), [rows, path])
   const active = groups.includes(section) ? section : ''
+  const twice = useMemo(() => clashing(entries), [entries])
   const text = useMemo(() => {
     if (format === 'php') return active ? sectionPhp(entries, active) : printTreePhp(buildTree(entries))
     return active ? sectionText(entries, active) : printTree(buildTree(entries))
@@ -145,7 +148,7 @@ export function ConfigViewModal({
   }
 
   return (
-    <div className="modal-backdrop">
+    <ModalBackdrop>
       <div
         className="card modal modal-full stack"
         role="dialog"
@@ -238,6 +241,15 @@ export function ConfigViewModal({
               {entries.length} {t('ключей')}
               {inherited > 0 && ` · ${inherited} ${t('из родительского окружения')}`}
             </p>
+            {twice.length > 0 && (
+              <p className="form-error">
+                {t('Одно имя в разных папках, ниже значение только одной из них. Выберите папку, чтобы увидеть остальные:')}{' '}
+                <span className="mono">
+                  {twice.slice(0, 10).join(', ')}
+                  {twice.length > 10 && ` … (${twice.length})`}
+                </span>
+              </p>
+            )}
             <pre className="value-box config-text mono" data-testid="config-text">
               {text}
             </pre>
@@ -258,6 +270,6 @@ export function ConfigViewModal({
           </button>
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   )
 }

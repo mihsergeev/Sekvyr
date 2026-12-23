@@ -37,6 +37,7 @@ import {
   renameSecret,
   requireCurrentSession,
   rollbackSecret,
+  secretHistory,
   sessionStamp,
   type Machine,
   type PendingRow,
@@ -66,11 +67,13 @@ import { forgetLater } from './clipboard'
 import { ConfigViewModal } from './ConfigView'
 import { compactJson, formatJson, jsonProblem, prettyCandidate } from './jsonText'
 import { holdLeave } from './leave'
+import { fromField, mixedLineEnds, toField } from './lineEnds'
 import { useDialogs } from './Dialogs'
 import { ErrorNote } from './Notes'
 import { plural, useI18n } from './i18n'
 import { serverText, versionComment } from './serverText'
 import { formatAgo, formatDate, formatDateTime, formatDay, staleClass } from './time'
+import { escapeTaken, useEscape } from './useEscape'
 import { usePoll } from './usePoll'
 import { absoluteUrl, type View } from './router'
 import {
@@ -121,6 +124,9 @@ const EVENTS: Record<string, string> = {
 // проекте, но страница должна работать и без нее.
 const OLD_AFTER_DAYS = 365
 
+// Сколько отсутствующих ключей показать сразу.
+const MISSING_SHOWN = 30
+
 /** Насколько горит срок: прошел, близко (месяц) или еще далеко. */
 function dueClass(iso: string): 'over' | 'soon' | 'far' {
   const at = Date.parse(iso)
@@ -154,16 +160,33 @@ type Opened = {
    *  снова одной строкой. */
   json?: boolean
   /** С чем сравнивать правку: показанный текст. Для JSON это не value, а он же
-   *  с отступами. Пусто - value. */
-  base?: string
+   *  с отступами, для \r\n - он же с \n. */
+  base: string
+  /** note - отказ, а не подтверждение. */
+  failed?: boolean
+}
+
+type Shown = Pick<Opened, 'draft' | 'json' | 'base'>
+
+function plainView(value: string): Shown {
+  const text = toField(value)
+  return { draft: text, json: false, base: text }
 }
 
 /** Что показать в поле: JSON в одну строку раскладывается по строкам. */
-function viewOf(value: string): Pick<Opened, 'draft' | 'json' | 'base'> {
-  if (!prettyCandidate(value)) return { draft: value }
+function viewOf(value: string): Shown {
+  if (!prettyCandidate(value)) return plainView(value)
   const pretty = formatJson(value)
   return { draft: pretty, json: true, base: pretty }
 }
+
+/** Есть ли в строке своя правка. Сравнивать с value нельзя: открытый с
+ *  отступами JSON отличается от него всегда. */
+function edited(row: Opened): boolean {
+  return row.draft !== row.base
+}
+
+const key = (s: { path: string; name: string }) => `${s.path}:${s.name}`
 
 const NOTHING: Permissions = {
   list: false,
@@ -252,17 +275,17 @@ export function EnvironmentPage({
     const timers = hideTimers.current
     for (const id of timers.keys()) {
       const row = opened[id]
-      if (!row || row.draft !== row.value) clearHide(id)
+      if (!row || edited(row)) clearHide(id)
     }
     for (const [id, row] of Object.entries(opened)) {
-      if (row.draft !== row.value || timers.has(id)) continue
+      if (edited(row) || timers.has(id)) continue
       timers.set(
         id,
         window.setTimeout(() => {
           timers.delete(id)
           setOpened((prev) => {
             const cur = prev[id]
-            if (!cur || cur.draft !== cur.value) return prev
+            if (!cur || edited(cur)) return prev
             const next = { ...prev }
             delete next[id]
             return next
@@ -277,7 +300,7 @@ export function EnvironmentPage({
   }, [])
   // Набранное в строке списка переход по разделам тоже не выбрасывает молча,
   // как и правку в окне.
-  const drafting = Object.values(opened).some((row) => row.draft !== row.value)
+  const drafting = Object.values(opened).some(edited)
   useEffect(() => {
     if (!drafting) return
     return holdLeave(() =>
@@ -291,6 +314,8 @@ export function EnvironmentPage({
   }, [drafting, confirm, t])
   const [openMenu, setOpenMenu] = useState<string | null>(null)
   const [bulkMenu, setBulkMenu] = useState(false)
+  useEscape(() => setOpenMenu(null), openMenu !== null)
+  useEscape(() => setBulkMenu(false), bulkMenu)
   // Режим выбора: чекбоксы в строках появляются по требованию, а не висят
   // всегда - в обычном чтении списка они только шум.
   const [picking, setPicking] = useState(false)
@@ -326,6 +351,9 @@ export function EnvironmentPage({
   // Чего здесь нет, а в соседних окружениях есть. Ключ добавили в stage, на
   // прод забыли - авария, которую иначе находят на выкате.
   const [missing, setMissing] = useState<MissingKey[]>([])
+  // Секция стоит над списком: полторы тысячи строк соседнего окружения
+  // отодвигали сам список на десятки экранов вниз.
+  const [missingLimit, setMissingLimit] = useState(MISSING_SHOWN)
   // Принятые замечания: без списка "так и надо" было решением в один конец.
   const [muted, setMuted] = useState<MutedNote[]>([])
 
@@ -342,10 +370,10 @@ export function EnvironmentPage({
           ),
         )
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err))
+        await notify(t('Не получилось'), err instanceof Error ? err.message : String(err))
       }
     },
-    [envId],
+    [envId, notify, t],
   )
   // Какая строка только что скопирована: подпись живет полторы секунды.
   const [copied, setCopied] = useState<string | null>(null)
@@ -381,8 +409,6 @@ export function EnvironmentPage({
     }
   }
 
-  const key = (s: { path: string; name: string }) => `${s.path}:${s.name}`
-
   const reload = useCallback(async () => {
     try {
       const [permissions, secrets, waiting] = await Promise.all([
@@ -392,6 +418,14 @@ export function EnvironmentPage({
       ])
       setCan(permissions)
       setRows(secrets)
+      // Ключ удалили или переименовали: его открытая строка пропала с экрана,
+      // а черновик от нее спрашивал бы "Уйти, не сохранив?" про невидимое.
+      const here = new Set(secrets.map(key))
+      setOpened((prev) =>
+        Object.keys(prev).every((id) => here.has(id))
+          ? prev
+          : Object.fromEntries(Object.entries(prev).filter(([id]) => here.has(id))),
+      )
       setPending(waiting)
       setLoaded(true)
       setError('')
@@ -432,7 +466,7 @@ export function EnvironmentPage({
   // ли уходим. Внутри страницы черновик живет сам - его не трогает даже
   // автозакрытие по времени.
   useEffect(() => {
-    const dirty = Object.values(opened).some((row) => row.draft !== row.value)
+    const dirty = Object.values(opened).some(edited)
     if (!dirty) return
     const warn = (event: BeforeUnloadEvent) => event.preventDefault()
     window.addEventListener('beforeunload', warn)
@@ -476,8 +510,11 @@ export function EnvironmentPage({
       const typing = target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)
       // Esc закрывает все открытое: значения не должны оставаться на экране
       // дольше, чем нужно, а тянуться к "Скрыть" в каждой строке - работа.
+      // Строки с правкой остаются: тем же Escape закрывают окна и меню и
+      // отвечают "остаться", и набранное пропадало от него без вопроса.
       if (event.key === 'Escape' && !typing) {
-        setOpened({})
+        if (escapeTaken(event)) return
+        setOpened((prev) => Object.fromEntries(Object.entries(prev).filter(([, row]) => edited(row))))
         return
       }
       if (event.key !== '/' || event.metaKey || event.ctrlKey || event.altKey) return
@@ -589,7 +626,7 @@ export function EnvironmentPage({
       await setSecretMeta(envId, row.name, row.path, answer.note.trim(), answer.expires.trim())
       await reload()
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      await refuse(e)
     }
   }
 
@@ -598,7 +635,7 @@ export function EnvironmentPage({
     try {
       setSame({ name: row.name, rows: await sameValue(envId, row.name, row.path) })
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      await refuse(e)
     }
   }
 
@@ -701,7 +738,7 @@ export function EnvironmentPage({
       setError('')
     } catch (e) {
       if (e instanceof DOMException && e.name === 'AbortError') return
-      setError(e instanceof Error ? e.message : String(e))
+      await refuse(e)
     }
   }
 
@@ -763,7 +800,7 @@ export function EnvironmentPage({
         await reveal(secret)
         return
       }
-      setError(e instanceof Error ? e.message : String(e))
+      await refuse(e)
     }
   }
 
@@ -776,8 +813,36 @@ export function EnvironmentPage({
     })
   }
 
+  async function leaveRow(id: string) {
+    const row = opened[id]
+    if (!row || row.busy) return
+    if (
+      edited(row) &&
+      !(await confirm({
+        title: t('Закрыть без сохранения?'),
+        text: t('Набранное не сохранено и пропадет.'),
+        submit: t('Закрыть'),
+        danger: true,
+      }))
+    )
+      return
+    hide(id)
+  }
+
+  /** Ключ переехал: открытая строка с черновиком едет за ним. Переименование
+   *  подняло версию, и черновик теперь от нее. Но если версий прибавилось
+   *  больше одной, значение успели сменить без нас: версия остается прежней,
+   *  и сервер ответит конфликтом, а не даст затереть чужую правку. */
+  function carry(from: string, to: string, version: number) {
+    setOpened((prev) => {
+      const { [from]: row, ...rest } = prev
+      if (!row) return prev
+      return { ...rest, [to]: { ...row, version: version === row.version + 1 ? version : row.version } }
+    })
+  }
+
   function draft(id: string, text: string) {
-    setOpened((prev) => (prev[id] ? { ...prev, [id]: { ...prev[id], draft: text, note: '' } } : prev))
+    setOpened((prev) => (prev[id] ? { ...prev, [id]: { ...prev[id], draft: text, note: '', failed: false } } : prev))
   }
 
   async function saveInline(secret: SecretRow) {
@@ -792,18 +857,20 @@ export function EnvironmentPage({
     const accidental =
       !opened0.json && !opened0.value.includes('\n') && /^[^\n]*\n+$/.test(opened0.draft)
     const cur = accidental ? { ...opened0, draft: opened0.draft.replace(/\n+$/, '') } : opened0
-    if (cur.draft === (cur.base ?? cur.value)) {
+    if (!edited(cur)) {
       hide(id)
       return
     }
     // JSON, показанный с отступами, уходит обратно одной строкой. Сломанный
     // не сохраняем: приложение упадет на нем при старте, а не здесь.
-    let next = cur.draft
+    let next = fromField(cur.value, cur.draft)
     if (cur.json) {
       const problem = jsonProblem(cur.draft)
       if (problem) {
         setOpened((prev) =>
-          prev[id] ? { ...prev, [id]: { ...prev[id], note: `${t('JSON с ошибкой')}: ${problem}` } } : prev,
+          prev[id]
+            ? { ...prev, [id]: { ...prev[id], failed: true, note: `${t('JSON с ошибкой')}: ${problem}` } }
+            : prev,
         )
         return
       }
@@ -855,7 +922,10 @@ export function EnvironmentPage({
         })
         return
       }
-      setError(e instanceof Error ? e.message : String(e))
+      // У самой строки: шапка страницы на сотом ключе далеко за экраном, и
+      // отказ там выглядел как несработавшая кнопка.
+      const note = e instanceof Error ? e.message : String(e)
+      setOpened((prev) => (prev[id] ? { ...prev, [id]: { ...prev[id], failed: true, note } } : prev))
     }
   }
 
@@ -957,12 +1027,13 @@ export function EnvironmentPage({
     await act(async () => {
       for (const row of rows) {
         if (row.inherited_from) continue
-        await renameSecret(envId, {
+        const done = await renameSecret(envId, {
           name: row.name,
           path: row.path,
           new_name: row.name,
           new_path: target,
         })
+        carry(key(row), key(done), done.version)
       }
       unpick()
     })
@@ -1014,6 +1085,13 @@ export function EnvironmentPage({
     })
   }
 
+  // Окном, а не строкой наверху: действия вызывают из строки и ее меню, и на
+  // сотом ключе шапка страницы далеко за пределами экрана - отказ там просто
+  // никто не увидит.
+  async function refuse(e: unknown) {
+    await notify(t('Не получилось'), e instanceof Error ? e.message : String(e))
+  }
+
   async function act(action: () => Promise<unknown>): Promise<boolean> {
     const session = sessionStamp()
     setOpenMenu(null)
@@ -1024,10 +1102,7 @@ export function EnvironmentPage({
       // Пакетный перенос или удаление могли успеть часть ключей: список
       // перечитывается и после отказа, иначе он показывал уже удаленное.
       void reload()
-      // Окном, а не строкой наверху: действия вызывают из меню строки, и на
-      // сотом ключе шапка страницы далеко за пределами экрана - отказ там
-      // просто никто не увидит.
-      await notify(t('Не получилось'), e instanceof Error ? e.message : String(e))
+      await refuse(e)
       return false
     }
     if (!isCurrentSession(session)) return false
@@ -1037,14 +1112,28 @@ export function EnvironmentPage({
 
   /* Удаленный ключ возвращается откатом к версии, которая действовала до
    * удаления. Раньше окно обещало "удаление обратимо", а вернуть было нечем:
-   * ключ пропадал из списка вместе с кнопкой истории. */
+   * ключ пропадал из списка вместе с кнопкой истории.
+   *
+   * Какая это версия, знает история, а не список: список мог устареть, и
+   * откат по нему возвращал значение, которое до удаления уже сменили. */
   function offerRestore(text: string, rows: SecretRow[]) {
-    const before = rows.map((row) => ({ name: row.name, path: row.path, version: row.version }))
+    const gone = rows.map((row) => ({ name: row.name, path: row.path }))
     toast(text, {
       label: t('Вернуть'),
       run: () =>
         void act(async () => {
-          for (const row of before) await rollbackSecret(envId, row.name, row.path, row.version)
+          const alive: string[] = []
+          for (const { name, path } of gone) {
+            const acted = (await secretHistory(envId, name, path)).filter(
+              (v) => v.status !== 'pending' && v.status !== 'rejected',
+            )
+            // Ключ за это время завели заново: откат затер бы новое значение.
+            if (acted.length < 2 || !acted[0].deleted) alive.push(name)
+            else await rollbackSecret(envId, name, path, acted[1].version)
+          }
+          if (alive.length) {
+            throw new Error(`${t('Ключ уже завели заново, его значение не тронуто')}: ${alive.join(', ')}`)
+          }
         }),
     })
   }
@@ -1627,7 +1716,7 @@ export function EnvironmentPage({
             <span className="key-folder-name">{t('Отсутствуют в этом окружении')}</span>
             <span className="key-folder-count">{missing.length}</span>
           </div>
-          {missing.map((row) => (
+          {missing.slice(0, missingLimit).map((row) => (
             <div key={`${row.path}:${row.name}`} className="miss-row">
               <span className="key-dot" />
               <span className="mono miss-name">
@@ -1653,6 +1742,16 @@ export function EnvironmentPage({
               ))}
             </div>
           ))}
+          {missing.length > missingLimit && (
+            <div className="miss-row">
+              <button className="ghost small-btn" onClick={() => setMissingLimit((n) => n + 300)}>
+                {t('Показать ещё')}
+              </button>
+              <span className="muted small">
+                {missingLimit} {t('из')} {missing.length}
+              </span>
+            </div>
+          )}
         </section>
       )}
 
@@ -1875,13 +1974,12 @@ export function EnvironmentPage({
                             onDraft={(text) => draft(id, text)}
                             onSave={() => void saveInline(s)}
                             onHide={() => hide(id)}
+                            onLeave={() => void leaveRow(id)}
                             onToggleJson={() =>
                               setOpened((prev) => {
                                 const cur = prev[id]
                                 if (!cur) return prev
-                                const view = cur.json
-                                  ? { draft: cur.value, json: false, base: undefined }
-                                  : viewOf(cur.value)
+                                const view = cur.json ? plainView(cur.value) : viewOf(cur.value)
                                 return { ...prev, [id]: { ...cur, ...view, note: '' } }
                               })
                             }
@@ -2046,6 +2144,7 @@ export function EnvironmentPage({
                                             new_path: answer.path.trim() || '/',
                                             everywhere: Boolean(answer.everywhere),
                                           })
+                                          carry(id, key(done), done.version)
                                           if (done.also_renamed?.length) {
                                             toast(
                                               `${t('переименовано также в')}: ${done.also_renamed.join(', ')}`,
@@ -2269,6 +2368,7 @@ function ValueCell({
   onDraft,
   onSave,
   onHide,
+  onLeave,
   onToggleJson,
 }: {
   open: Opened | undefined
@@ -2279,6 +2379,8 @@ function ValueCell({
   onDraft: (text: string) => void
   onSave: () => void
   onHide: () => void
+  /** Escape в поле: как onHide, но набранное спрашивает. */
+  onLeave: () => void
   onToggleJson: () => void
 }) {
   const { t } = useI18n()
@@ -2306,13 +2408,14 @@ function ValueCell({
     )
   }
 
-  const dirty = open.draft !== (open.base ?? open.value)
+  const dirty = edited(open)
   const lines = open.draft.split('\n').length
   // Переключать вид можно, пока ничего не набрано: иначе набранное пришлось бы
   // переводить из одного вида в другой, а сломанный JSON не переводится.
   const canToggle = !dirty && !open.busy && prettyCandidate(open.value)
 
   return (
+    <>
     <div className="value-edit">
       {canWrite ? (
         <textarea
@@ -2333,7 +2436,10 @@ function ValueCell({
           onChange={(e) => onDraft(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Escape') {
-              onHide()
+              // Дальше не пускаем: вопрос, который сейчас откроется, закрылся
+              // бы от этого же нажатия.
+              e.stopPropagation()
+              onLeave()
               return
             }
             // Enter всегда переводит строку: однострочное значение сплошь и
@@ -2382,8 +2488,16 @@ function ValueCell({
             {open.json ? t('Как текст') : t('Как JSON')}
           </button>
         )}
-        {open.note && <span className="muted small nowrap">{open.note}</span>}
+        {open.note && !open.failed && <span className="muted small nowrap">{open.note}</span>}
       </div>
     </div>
+    {/* Длинный текст - под полем: рядом с кнопками он сжимал само поле. */}
+    {open.failed && <p className="form-error small value-edit-note">{open.note}</p>}
+    {dirty && mixedLineEnds(open.value) && (
+      <p className="muted small value-edit-note">
+        {t('В значении разные переводы строк (CRLF и LF). После сохранения все станут LF.')}
+      </p>
+    )}
+    </>
   )
 }

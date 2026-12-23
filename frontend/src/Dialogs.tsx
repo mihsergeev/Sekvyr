@@ -13,6 +13,7 @@ import { LONG_LIST, PickInput } from './PickInput'
 import { copyToClipboard, forgetLater } from './clipboard'
 import { EyeIcon, EyeOffIcon } from './icons'
 import { useI18n } from './i18n'
+import { ModalBackdrop } from './ModalBackdrop'
 import { useEscape } from './useEscape'
 
 /* Свои окна вместо браузерных prompt/confirm/alert.
@@ -346,7 +347,7 @@ export function DialogProvider({ children }: { children: ReactNode }) {
         </div>
       )}
       {state && (
-        <div className="modal-backdrop">
+        <ModalBackdrop>
           <div
             className={`card modal stack${roomy ? ' modal-roomy' : ''}`}
             role={state.kind === 'ask' ? 'dialog' : 'alertdialog'}
@@ -557,7 +558,7 @@ export function DialogProvider({ children }: { children: ReactNode }) {
               </button>
             </div>
           </div>
-        </div>
+        </ModalBackdrop>
       )}
     </DialogContext.Provider>
   )

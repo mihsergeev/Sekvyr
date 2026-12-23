@@ -453,6 +453,11 @@ select:focus {
   overflow-y: auto;
 }
 
+/* Окно без своего поля получает фокус само, рамка вокруг него ни к чему. */
+.modal:focus {
+  outline: none;
+}
+
 /* ---------- раздел секретов ---------- */
 
 /* Окружения - это вкладки внутри проекта: их немного, они короткие, и переход
@@ -1531,6 +1536,10 @@ button.danger-text:hover,
   gap: 0.4rem;
 }
 
+.value-edit-note {
+  margin: 0.35rem 0 0;
+}
+
 /* Кнопки держатся верхнего края: у конфига на двадцать строк они иначе
    уезжают на середину поля, где их не ждут. */
 .value-edit-side {
@@ -1972,9 +1981,20 @@ button.consumer-open:hover .consumer-name {
 @media (max-width: 720px) {
   .audit-row {
     grid-template-columns: 8px 62px minmax(0, 1fr);
+    row-gap: 0.1rem;
   }
 
-  .audit-target,
+  /* Действие и объект - своими строками под временем и человеком: в сетке из
+     трех колонок четвертый элемент доставался колонке точки. Подсказки на
+     телефоне нет, поэтому текст переносится, а не обрывается. */
+  .audit-action,
+  .audit-target {
+    grid-column: 2 / -1;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .audit-target:empty,
   .audit-detail,
   .audit-ip {
     display: none;

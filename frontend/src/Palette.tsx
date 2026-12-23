@@ -13,6 +13,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { listMachines, listProjects, searchSecrets, type SecretHit } from './api'
 import { useAuth } from './auth'
 import { useI18n } from './i18n'
+import { ModalBackdrop } from './ModalBackdrop'
 import { useEscape } from './useEscape'
 import type { View } from './router'
 
@@ -161,7 +162,7 @@ export function Palette({
   }
 
   return (
-    <div className="modal-backdrop palette-backdrop" onMouseDown={onClose}>
+    <ModalBackdrop className="palette-backdrop" onMouseDown={onClose}>
       <div
         className="card modal palette"
         role="dialog" aria-modal="true"
@@ -212,6 +213,6 @@ export function Palette({
           ))}
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   )
 }

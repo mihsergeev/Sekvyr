@@ -61,6 +61,18 @@ export function buildTree(entries: ConfigEntry[]): Branch {
   return root
 }
 
+/** Имена, которые есть в нескольких папках: в дереве у них одно место, и
+ *  видно значение только одной из них. */
+export function clashing(entries: ConfigEntry[]): string[] {
+  const seen = new Set<string>()
+  const twice = new Set<string>()
+  for (const { name } of entries) {
+    if (seen.has(name)) twice.add(name)
+    seen.add(name)
+  }
+  return [...twice].sort((a, b) => a.localeCompare(b))
+}
+
 function indentLines(text: string, pad: string): string {
   return text.replace(/\n/g, '\n' + pad)
 }

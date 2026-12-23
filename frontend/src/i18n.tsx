@@ -546,6 +546,20 @@ const EN: Record<string, string> = {
   'Значения скрыты: окно долго стояло без правок.':
     'The values are hidden: the window sat without edits for a while.',
   'Показать снова': 'Show again',
+  'Значение скрыто: окно долго стояло без правок.':
+    'The value is hidden: the window stood without edits for a long time.',
+  'В значении разные переводы строк (CRLF и LF). После сохранения все станут LF.':
+    'The value mixes line endings (CRLF and LF). After saving all of them become LF.',
+  'Файл не в UTF-8: значения из него записались бы испорченными. Сохраните его в UTF-8 и выберите снова.':
+    'The file is not in UTF-8: its values would be saved corrupted. Save it as UTF-8 and pick it again.',
+  'Ключ уже завели заново, его значение не тронуто':
+    'The key has already been created again, its value was left as is',
+  'Одно имя в разных папках, ниже значение только одной из них. Выберите папку, чтобы увидеть остальные:':
+    'The same name exists in several folders, only one of the values is shown below. Pick a folder to see the others:',
+  'Страница не отрисовалась': 'The page could not be displayed',
+  'Это ошибка интерфейса, данные на сервере она не затронула. Несохраненное пропало.':
+    'This is an interface error and it did not affect the data on the server. Unsaved text is lost.',
+  'Обновить страницу': 'Reload the page',
   'отправлено на подтверждение': 'sent for approval',
   'не записано': 'not written',
   'Скопировано в буфер': 'Copied to the clipboard',

@@ -62,6 +62,10 @@ describe('удаленный ключ можно вернуть', () => {
     vi.spyOn(api, 'lintEnv').mockResolvedValue([])
     vi.spyOn(api, 'listMachines').mockResolvedValue([])
     const del = vi.spyOn(api, 'deleteSecret').mockResolvedValue(undefined)
+    vi.spyOn(api, 'secretHistory').mockResolvedValue([
+      { version: 5, deleted: true, current: true, status: 'current' },
+      { version: 4, deleted: false, current: false, status: 'superseded' },
+    ] as api.SecretVersion[])
     const back = vi.spyOn(api, 'rollbackSecret').mockResolvedValue(row('DB_URL', 6))
     wrap(
       <ProjectPage group="" slug="shop" envName="prod" onEnvChosen={() => {}} onMoved={() => {}} onDeleted={() => {}} />,

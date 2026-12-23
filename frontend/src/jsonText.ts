@@ -16,13 +16,35 @@ function blank(c: string): boolean {
   return c === ' ' || c === '\n' || c === '\r' || c === '\t'
 }
 
+// Настоящий конфиг до такой вложенности не доходит. Глубже - это уже не
+// конфиг, а способ повесить вкладку: отступы растут квадратом от глубины, а
+// перевод в PHP упирается в стек.
+const MAX_DEPTH = 100
+
+function tooDeep(text: string): boolean {
+  let depth = 0
+  let inString = false
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]
+    if (inString) {
+      if (c === '\\') i++
+      else if (c === '"') inString = false
+    } else if (c === '"') inString = true
+    else if (c === '{' || c === '[') {
+      if (++depth > MAX_DEPTH) return true
+    } else if (c === '}' || c === ']') depth--
+  }
+  return false
+}
+
 /** Объект или массив в JSON. Строка, число и true в значении env - это просто
- *  текст: показывать их "как JSON" незачем. */
+ *  текст: показывать их "как JSON" незачем. Как текст показывается и JSON
+ *  запредельной вложенности. */
 export function isJsonText(text: string): boolean {
   const s = text.trim()
   const object = s.startsWith('{') && s.endsWith('}')
   const array = s.startsWith('[') && s.endsWith(']')
-  if (!object && !array) return false
+  if ((!object && !array) || tooDeep(s)) return false
   try {
     JSON.parse(s)
     return true

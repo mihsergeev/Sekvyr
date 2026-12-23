@@ -167,6 +167,8 @@ describe('конфиг целиком', () => {
     vi.spyOn(api, 'readAllValues').mockResolvedValue([{ name: 'APP__X', path: '/', version: 1, value: 'v' }])
     wrap(<ConfigViewModal envId={2} subject="" onClose={() => {}} />)
     await screen.findByTestId('config-text')
+    // Текст уже на экране, а эффект с таймером мог еще не отработать.
+    await act(async () => {})
     await act(async () => {
       vi.advanceTimersByTime(46_000)
     })

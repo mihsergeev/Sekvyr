@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { changeOwnPassword, isCurrentSession, MIN_PASSWORD_LEN, sessionStamp } from './api'
 import { useI18n } from './i18n'
+import { ModalBackdrop } from './ModalBackdrop'
 import { useEscape } from './useEscape'
 
 export function PasswordModal({
@@ -35,7 +36,7 @@ export function PasswordModal({
   }
 
   return (
-    <div className="modal-backdrop">
+    <ModalBackdrop>
       <div className="card modal stack" role="dialog" aria-modal="true" aria-label={t('Сменить пароль')}>
         <h3>{t('Сменить пароль')}</h3>
         <label>
@@ -82,6 +83,6 @@ export function PasswordModal({
           </button>
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   )
 }

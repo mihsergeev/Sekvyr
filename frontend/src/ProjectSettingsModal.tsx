@@ -23,6 +23,7 @@ import { useAuth } from './auth'
 import { useDialogs } from './Dialogs'
 import { plural, useI18n } from './i18n'
 import { createProjectKey, keyFor, rememberKey, unlockProjectKey, wrapForMachine } from './e2e'
+import { ModalBackdrop } from './ModalBackdrop'
 import { useEscape } from './useEscape'
 import { useLeave } from './useLeave'
 import { useOperationScope } from './useOperationScope'
@@ -73,7 +74,7 @@ export function ProjectSettingsModal({
     approval !== project.approval_min_level ||
     required !== project.required_keys ||
     stale !== project.stale_after_days
-  const leave = useLeave(dirty && !busy, onClose)
+  const leave = useLeave(dirty, onClose, busy)
   useEscape(leave)
 
   useEffect(() => {
@@ -304,7 +305,7 @@ export function ProjectSettingsModal({
   }
 
   return (
-    <div className="modal-backdrop">
+    <ModalBackdrop>
       <div className="card modal modal-wide stack" role="dialog" aria-modal="true" aria-label={t('Настройки проекта')}>
         <h3>{t('Настройки проекта')}</h3>
         <p className="muted small mono">{project.slug}</p>
@@ -544,7 +545,7 @@ export function ProjectSettingsModal({
         <div className="row-actions dialog-actions">
           {auth.hasFullAccess ? (
             <>
-              <button className="ghost" onClick={leave}>
+              <button className="ghost" onClick={leave} disabled={busy && dirty}>
                 {t('Отмена')}
               </button>
               <button onClick={save} disabled={busy}>
@@ -558,6 +559,6 @@ export function ProjectSettingsModal({
           )}
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   )
 }

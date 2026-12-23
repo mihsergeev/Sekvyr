@@ -4,6 +4,7 @@ import { useAuth } from './auth'
 import { BrandingSection } from './BrandingSection'
 import { Logo } from './Logo'
 import { useI18n } from './i18n'
+import { ModalBackdrop } from './ModalBackdrop'
 import { useEscape } from './useEscape'
 
 /* "О панели": что это, какая версия и куда идти за исходниками. Здесь же владелец
@@ -45,7 +46,7 @@ export function AboutModal({
   }, [auth.hasFullAccess, onRefreshBranding])
 
   return (
-    <div className="modal-backdrop">
+    <ModalBackdrop>
       <div className="card modal about-modal" role="dialog" aria-modal="true" aria-label={t('О панели Sekvyr')}>
         <div className="about-top">
           <h3>{t('О панели Sekvyr')}</h3>
@@ -91,6 +92,6 @@ export function AboutModal({
           </div>
         ) : !branding && <p className="muted small" role="status">{t('Загружаем оформление…')}</p>)}
       </div>
-    </div>
+    </ModalBackdrop>
   )
 }

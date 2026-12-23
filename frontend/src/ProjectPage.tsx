@@ -248,7 +248,9 @@ export function ProjectPage({
     // Только новый поиск из адреса: при смене окружения адрес уходит без ?q=,
     // и пустое значение стирало бы набранное.
     if (initialQuery) setCarried(initialQuery)
-  }, [initialQuery])
+    // shareView - новый на каждый переход: палитра могла привести на тот же
+    // ключ второй раз, когда поле поиска уже очистили.
+  }, [initialQuery, shareView])
   const moved = useRef<Project | null>(null)
 
   const reload = useCallback(async () => {

@@ -2,6 +2,7 @@ import QRCode from 'qrcode'
 import { useEffect, useState } from 'react'
 import { isCurrentSession, sessionStamp, setToken, totpDisable, totpEnable, totpStart } from './api'
 import { useI18n } from './i18n'
+import { ModalBackdrop } from './ModalBackdrop'
 import { useEscape } from './useEscape'
 
 /* Второй фактор.
@@ -77,7 +78,7 @@ export function TwoFactorModal({
   }
 
   return (
-    <div className="modal-backdrop">
+    <ModalBackdrop>
       <div className="card modal stack" role="dialog" aria-modal="true" aria-label={t('Двухфакторная аутентификация')}>
         <h3>{t('Двухфакторная аутентификация')}</h3>
         {error && <p className="form-error">{error}</p>}
@@ -159,6 +160,6 @@ export function TwoFactorModal({
           </>
         )}
       </div>
-    </div>
+    </ModalBackdrop>
   )
 }

@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { ApiError, isCurrentSession, login, sessionStamp, setToken, type Branding } from './api'
 import { EyeIcon, EyeOffIcon } from './icons'
+import { markActive } from './idle'
 import { BrandLogo } from './BrandLogo'
 import { useI18n } from './i18n'
 
@@ -30,6 +31,9 @@ export function LoginPage({
     try {
       const { access_token } = await login(username, password, otp.trim())
       if (!isCurrentSession(session)) return
+      // Отметка раньше токена: соседняя вкладка подхватит токен сразу, и со
+      // старой отметкой она закрыла бы новую сессию как просроченную.
+      markActive()
       setToken(access_token)
       onLogin()
     } catch (err) {

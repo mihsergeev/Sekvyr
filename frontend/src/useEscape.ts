@@ -12,10 +12,21 @@ import { useEffect, useRef } from 'react'
  * клавиша достается последнему.
  */
 const stack: { close: () => void }[] = []
+// Последний Escape, который уже закрыл окно или меню.
+let spent: KeyboardEvent | null = null
 
 function onKey(e: KeyboardEvent) {
   if (e.key !== 'Escape') return
-  stack[stack.length - 1]?.close()
+  const top = stack[stack.length - 1]
+  if (!top) return
+  spent = e
+  top.close()
+}
+
+/** Escape принадлежит окну или меню: странице под ним он не достается. Стопка
+ *  к этому моменту может уже опустеть, поэтому помним и само нажатие. */
+export function escapeTaken(e: KeyboardEvent): boolean {
+  return stack.length > 0 || spent === e
 }
 
 export function useEscape(onClose: () => void, active = true): void {
