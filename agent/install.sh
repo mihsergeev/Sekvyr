@@ -30,6 +30,8 @@
 #
 #   curl -fsSL https://ПАНЕЛЬ/api/v1/machine/install.sh | sudo sh -s -- --uninstall
 #
+# С --unit ИМЯ снимается один экземпляр, если на сервере их несколько.
+#
 # Язык вывода: --lang ru или en (его добавляет панель: язык ее интерфейса),
 # иначе SEKVYR_LANG, иначе русская локаль, иначе английский. Язык уходит и в
 # конфиг агента: служба и `sekvyr add` говорят на нем же.
@@ -73,6 +75,7 @@ LANG_SET=""
 SECOND_OUT=""
 BIN_DIR=""
 CONFIG="/etc/sekvyr/agent.json"
+CONFIG_SET=""
 # Откуда брать личность для второго экземпляра: она уже есть, и заводить новую
 # ради второго приложения на том же сервере незачем.
 FROM_CONFIG="/etc/sekvyr/agent.json"
@@ -90,7 +93,7 @@ while [ $# -gt 0 ]; do
         --token) TOKEN="$2"; shift 2 ;;
         --out) OUT="$2"; shift 2 ;;
         --unit) UNIT="$2"; shift 2 ;;
-        --config) CONFIG="$2"; shift 2 ;;
+        --config) CONFIG="$2"; CONFIG_SET=1; shift 2 ;;
         --project) PROJECT="$2"; shift 2 ;;
         --env) ENVNAME="$2"; shift 2 ;;
         --group) GROUP="$2"; shift 2 ;;
@@ -120,11 +123,54 @@ if [ -n "$UNINSTALL" ]; then
         exit 2
     fi
     [ -n "$UNIT" ] || UNIT=sekvyr-agent
+    OWN_UNIT="/etc/systemd/system/$UNIT.service"
+    # Другие экземпляры агента на этом сервере: бинарь, ключ ноды и
+    # /run/sekvyr у них общие с этим.
+    OTHERS=""
+    for file in /etc/systemd/system/*.service; do
+        [ -f "$file" ] && [ "$file" != "$OWN_UNIT" ] || continue
+        if grep -q '^ExecStart=[^ ]*/sekvyr agent' "$file"; then OTHERS="$OTHERS $file"; fi
+    done
+    if [ -n "$OTHERS" ] && [ -z "$CONFIG_SET" ]; then
+        # Конфиг экземпляра знает его юнит. Без юнита не угадываем: умолчание -
+        # конфиг основного агента.
+        CONFIG=""
+        if [ -f "$OWN_UNIT" ]; then
+            CONFIG="$(sed -n 's/^ExecStart=.* --config \([^ ]*\).*/\1/p' "$OWN_UNIT" | head -n 1)"
+        fi
+    fi
+    # Файл юнита читаем до удаления: по нему находится бинарь.
+    OWN_BIN=""
+    if [ -f "$OWN_UNIT" ]; then
+        OWN_BIN="$(sed -n 's/^ExecStart=\([^ ]*\) agent.*/\1/p' "$OWN_UNIT" | head -n 1)"
+    fi
     if command -v systemctl >/dev/null 2>&1; then
         systemctl disable --now "$UNIT" >/dev/null 2>&1 || true
         rm -f "/etc/systemd/system/$UNIT.service"
         rm -rf "/etc/systemd/system/$UNIT.service.d"
         systemctl daemon-reload >/dev/null 2>&1 || true
+    fi
+    if [ -n "$OTHERS" ]; then
+        # Снимаем только этот экземпляр: rm -rf ниже оставил бы остальных без
+        # секрета машины, ключа ноды и самого бинаря.
+        SHARED=""
+        for file in $OTHERS; do
+            if [ -z "$CONFIG" ] || grep -qF -- " --config $CONFIG " "$file"; then SHARED=1; fi
+        done
+        if [ -z "$SHARED" ] && [ -f "$CONFIG" ]; then
+            # Файлы значений, их копии и отметки убирает сам агент.
+            if [ -n "$OWN_BIN" ] && [ -x "$OWN_BIN" ]; then
+                "$OWN_BIN" ls --config "$CONFIG" 2>/dev/null | while read -r app _; do
+                    case "$app" in
+                        */*) "$OWN_BIN" rm --config "$CONFIG" "$app" </dev/null >/dev/null 2>&1 || true ;;
+                    esac
+                done
+            fi
+            rm -f "$CONFIG" "$CONFIG.lock"
+        fi
+        msg "sekvyr: экземпляр $UNIT снят. На сервере остались другие:$OTHERS - бинарь, ключ ноды и учетка машины в панели нужны им и не тронуты." \
+            "sekvyr: the instance $UNIT is removed. Others remain on this server:$OTHERS - they need the binary, the node key and the machine identity in the panel, which were left alone."
+        exit 0
     fi
     # Удаляем только свои файлы, а каталог - если он после этого пуст: --dir
     # мог указать на общий каталог (/usr/local/bin, /opt), и rm -rf стер бы в
@@ -140,13 +186,23 @@ if [ -n "$UNINSTALL" ]; then
     # Секрет машины, ключ ноды, шифрованная копия значений и файлы с самими
     # значениями: после снятия на сервере не должно остаться ничего, что
     # открывает доступ к панели или к ее значениям.
-    rm -f "$CONFIG" "$(dirname "$CONFIG")/proxy.env"
+    rm -f "$CONFIG" "$CONFIG.lock" "$(dirname "$CONFIG")/proxy.env"
     rm -rf /etc/sekvyr /var/lib/sekvyr /run/sekvyr
     msg "sekvyr: агент снят. Удалите сервер и в панели (Серверы, меню сервера): до этого его учетка действует." \
         "sekvyr: the agent is removed. Delete the server in the panel too (Servers, the server menu): until then its identity stays valid."
     exit 0
 fi
 
+# Интервал уходит в юнит как есть. С "60" без единицы агент не запускался
+# вовсе, а установщик сообщал, что служба работает.
+valid_interval() {
+    printf '%s\n' "$1" | grep -Eq '^([0-9]+(\.[0-9]+)?(ms|s|m|h))+$'
+}
+if ! valid_interval "$INTERVAL"; then
+    msg "--interval $INTERVAL не разобрался: нужно число с единицей, например 60s или 5m" \
+        "cannot parse --interval $INTERVAL: a number with a unit is expected, for example 60s or 5m" >&2
+    exit 2
+fi
 # Токен нужен только при первом подключении. Повторный запуск обновляет
 # бинарь и оставляет прежнюю личность: тратить одноразовый токен на каждое
 # обновление незачем, да и агент с 0.18.0 обновляется сам.
@@ -270,7 +326,7 @@ else
                 "sekvyr: the new config was not installed; the token was used, delete the new machine identity in the panel" >&2
         fi
         if [ -n "$CONFIG_STAGE" ]; then
-            rm -f -- "$CONFIG_STAGE/agent.json"
+            rm -f -- "$CONFIG_STAGE/agent.json" "$CONFIG_STAGE/agent.json.lock"
             rmdir -- "$CONFIG_STAGE"
         fi
         rm -f -- "$TMP"
@@ -432,7 +488,7 @@ if [ -n "$UNIT" ]; then
         fi
         if [ -z "$INTERVAL_SET" ]; then
             OLD_INTERVAL="$(grep -o -- '--interval [^ ]*' "$OLD_UNIT" | head -n 1 | cut -d' ' -f2)"
-            [ -n "$OLD_INTERVAL" ] && INTERVAL="$OLD_INTERVAL"
+            if valid_interval "$OLD_INTERVAL"; then INTERVAL="$OLD_INTERVAL"; fi
         fi
     fi
     # Второй экземпляр: перезапуск после самообновления - свой, а общий
@@ -559,6 +615,13 @@ UNITFILE
     systemctl daemon-reload
     systemctl enable "$UNIT"
     systemctl restart "$UNIT"
+    # restart у Type=simple успешен, даже если агент тут же упал.
+    sleep 2
+    if ! systemctl is-active --quiet "$UNIT"; then
+        msg "sekvyr: служба $UNIT не заработала, причина в журнале: journalctl -u $UNIT -n 20" \
+            "sekvyr: the service $UNIT did not start, see the log: journalctl -u $UNIT -n 20" >&2
+        exit 1
+    fi
     msg "sekvyr: юнит запущен — systemctl status $UNIT" "sekvyr: the unit is running: systemctl status $UNIT"
 fi
 

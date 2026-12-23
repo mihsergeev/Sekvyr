@@ -190,6 +190,93 @@ unset FAKE_PUBLISH_CONFIG_RC
 grep -q '^new-agent enroll ' "$LOG" || fail "reenroll publish failed: enrollment was not attempted"
 check_old_pair "reenroll config could not be published"
 
+# Служба и снятие агента пишут в системные каталоги. Проверяется копия
+# скрипта, где эти каталоги перенесены в $ROOT.
+ROOT="$WORK/root"
+sed -E "s#(/etc/systemd/system|/run/systemd/system|/etc/sekvyr|/var/lib/sekvyr|/run/sekvyr|/opt/sekvyr-agent|/lib65/sekvyr|/usr/local/bin/sekvyr|/usr/bin/sekvyr)#$ROOT\\1#g" \
+    "$HERE/install.sh" > "$WORK/install-root.sh"
+cat > "$STUBS/systemctl" <<EOF
+#!/bin/sh
+echo "systemctl \$*" >> "$LOG"
+[ "\$1" = is-active ] && exit "\${FAKE_ACTIVE_RC:-0}"
+exit 0
+EOF
+printf '#!/bin/sh\nexit 0\n' > "$STUBS/sleep"
+chmod 0755 "$STUBS/systemctl" "$STUBS/sleep"
+
+# rooted <имя> <ожидаемый код> [аргументы install.sh]
+rooted() {
+    name="$1"; want="$2"; shift 2
+    : > "$LOG"
+    rc=0
+    SEKVYR_LANG=en PATH="$STUBS:$PATH" sh "$WORK/install-root.sh" "$@" > "$WORK/out" 2>&1 || rc=$?
+    if [ "$rc" != "$want" ]; then
+        fail "$name: exit $rc, expected $want"
+        sed 's/^/    /' "$WORK/out"
+    fi
+}
+
+UNITS="$ROOT/etc/systemd/system"
+# Нода с основным агентом и вторым экземпляром.
+two_instances() {
+    rm -rf "$ROOT"
+    mkdir -p "$UNITS" "$ROOT/run/systemd/system" "$ROOT/etc/sekvyr" "$ROOT/var/lib/sekvyr" \
+        "$ROOT/run/sekvyr" "$ROOT/opt/sekvyr-agent" "$ROOT/usr/local/bin" "$ROOT/usr/bin"
+    fake_agent "$ROOT/opt/sekvyr-agent/sekvyr" "node-agent"
+    echo '{"url":"https://panel.example"}' > "$ROOT/etc/sekvyr/agent.json"
+    echo '{"url":"https://panel.example"}' > "$ROOT/etc/sekvyr/second.json"
+    echo key > "$ROOT/var/lib/sekvyr/node.key"
+    echo A=1 > "$ROOT/run/sekvyr/main.env"
+    for pair in sekvyr-agent:agent sekvyr-second:second; do
+        printf '[Service]\nExecStart=%s agent --config %s --interval 60s\n' \
+            "$ROOT/opt/sekvyr-agent/sekvyr" "$ROOT/etc/sekvyr/${pair#*:}.json" > "$UNITS/${pair%%:*}.service"
+    done
+}
+check_main_instance() {
+    for file in "$UNITS/sekvyr-agent.service" "$ROOT/etc/sekvyr/agent.json" "$ROOT/var/lib/sekvyr/node.key" \
+        "$ROOT/run/sekvyr/main.env" "$ROOT/opt/sekvyr-agent/sekvyr"; do
+        [ -e "$file" ] || fail "$1: the main agent lost ${file#"$ROOT"}"
+    done
+}
+
+# Снятие второго экземпляра не трогает основного, с --config и без него.
+two_instances
+rooted "uninstall the second instance" 0 --uninstall --unit sekvyr-second --config "$ROOT/etc/sekvyr/second.json"
+check_main_instance "uninstall the second instance"
+[ ! -e "$UNITS/sekvyr-second.service" ] || fail "uninstall the second instance: its unit is still there"
+[ ! -e "$ROOT/etc/sekvyr/second.json" ] || fail "uninstall the second instance: its config is still there"
+two_instances
+rooted "uninstall by the unit name" 0 --uninstall --unit sekvyr-second
+check_main_instance "uninstall by the unit name"
+[ ! -e "$ROOT/etc/sekvyr/second.json" ] || fail "uninstall by the unit name: its config is still there"
+# Опечатка в имени юнита не должна стоить конфига основному.
+two_instances
+rooted "uninstall an unknown unit" 0 --uninstall --unit sekvyr-secnod
+check_main_instance "uninstall an unknown unit"
+
+# Единственный агент снимается целиком, как раньше.
+two_instances
+rm -f "$UNITS/sekvyr-second.service"
+rooted "uninstall the only agent" 0 --uninstall
+for dir in etc/sekvyr var/lib/sekvyr run/sekvyr opt/sekvyr-agent; do
+    [ ! -e "$ROOT/$dir" ] || fail "uninstall the only agent: $dir is still there"
+done
+
+# Интервал без единицы: отказ до любых изменений.
+two_instances
+rooted "interval without a unit" 2 --url https://panel.example --interval 60
+[ ! -s "$LOG" ] || fail "interval without a unit: something was run"
+two_instances
+rooted "valid interval" 0 --url https://panel.example --interval 1m30s
+grep -q -- '--interval 1m30s' "$UNITS/sekvyr-agent.service" || fail "valid interval: not in the unit"
+
+# Служба, которая не поднялась, - не успешная установка.
+two_instances
+export FAKE_ACTIVE_RC=3
+rooted "service does not start" 1 --url https://panel.example
+unset FAKE_ACTIVE_RC
+grep -q 'the unit is running' "$WORK/out" && fail "service does not start: reported as running"
+
 if [ "$FAILED" = 0 ]; then
     echo "install.sh: all cases passed"
 fi
