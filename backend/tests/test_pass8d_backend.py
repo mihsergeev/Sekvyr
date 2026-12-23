@@ -79,8 +79,13 @@ async def test_restore_checks_the_crossing_at_the_moment(client: httpx.AsyncClie
 
     monkeypatch.setattr(secrets_store, "snapshot_removals", removals_then_concurrent_put)
     res = await client.post(f"/api/environments/{prod}/snapshots/{sid}/restore", headers=writer)
-    assert res.status_code == 403, res.text
-    assert await _value(client, writer, prod, "PUB") == "public-now"
+    # Пустая строка имени больше не держит: значение вернулось к себе в
+    # /private, а под нынешним именем его нет. Отказ на случай, когда имя
+    # вернуть нельзя, проверяет test_pass12_data.py.
+    assert res.status_code == 200, res.text
+    assert await _value(client, writer, prod, "PUB") == 404
+    assert await _value(client, writer, prod, "PAY", path="/private") == 403
+    assert await _value(client, owner_headers, prod, "PAY", path="/private") == "old-private-value"
 
 
 async def test_last_change_at_skips_closed_folders(client: httpx.AsyncClient, owner_headers, unsealed):

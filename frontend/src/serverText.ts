@@ -376,6 +376,11 @@ const EXACT: Record<string, string> = {
   'Восстановление уберет ключи, заведенные после снимка, а права удалять их у вас нет':
     'The restore would remove keys created after the snapshot, and you have no right to delete them',
   'убрать: у родителя такого ключа нет': 'remove: the parent has no such key',
+  'скрыть значение родителя, как в снимке': 'hide the parent value, as in the snapshot',
+  'снять ожидающую правку: имя возвращается прежнему ключу':
+    'withdraw the pending change: the name goes back to the previous key',
+  'под этим именем ждет подтверждения новый ключ: дождитесь решения или выберите другое имя':
+    'a new key with this name is waiting for approval: wait for the decision or choose another name',
   'Шифрование в браузере включает владелец панели или тот, кому проект выдан целиком на запись':
     'Browser-side encryption is turned on by the panel owner or by someone granted write on the whole project',
   'Восстановление перенесет старое значение из папки, где у вас нет права читать значения':
@@ -473,7 +478,14 @@ const TEMPLATES: [string, string][] = [
   ['совпадений {}', 'matches {0}'],
   ['версия {} · как в {}', 'version {0} · same as in {1}'],
   ['создано {}, обновлено {}, пропущено {}', 'created {0}, updated {1}, skipped {2}'],
+  ['возвращено {}, удалено {}, без прежнего имени {}', 'restored {0}, deleted {1}, without the previous name {2}'],
   ['возвращено {}, удалено {}', 'restored {0}, deleted {1}'],
+  [
+    'вернуть версию {} под нынешним именем: прежнее занято',
+    'restore version {0} under the current name: the previous one is taken',
+  ],
+  ['вернуть версию {} под прежним именем {}', 'restore version {0} under the previous name {1}'],
+  ['вернуть версию {} в закрытую папку', 'restore version {0} into a closed folder'],
   ['версия {}, автор {}: {}', 'version {0}, author {1}: {2}'],
   ['версия {}, автор {}', 'version {0}, author {1}'],
   ['версия {}', 'version {0}'],
@@ -583,6 +595,7 @@ const VERSION_COMMENTS: [RegExp, string][] = [
   [/^переименован из (.+)$/, 'renamed from {0}'],
   [/^импорт \.env$/, 'import of .env'],
   [/^снимок «(.+)», версия (\d+)$/, 'snapshot "{0}", version {1}'],
+  [/^снимок «(.+)»: имя возвращено прежнему ключу$/, 'snapshot "{0}": the name went back to the previous key'],
   [/^снимок «(.+)»$/, 'snapshot "{0}"'],
   [/^снято переопределение$/, 'override removed'],
   [/^перенос из (.+)$/, 'migrated from {0}'],

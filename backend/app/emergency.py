@@ -28,8 +28,8 @@ from datetime import datetime, timezone
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import crypto, envkeys, sealedfile, secrets_store
-from app.models import Environment, Project
+from app import sealedfile, secrets_store
+from app.models import Environment, Project, Secret
 from app.sealbox import SealBox
 
 KIND = "emergency"
@@ -53,6 +53,10 @@ async def collect(session: AsyncSession, box: SealBox) -> dict:
         envs = list(envs)
         names = {env.id: env.name for env in envs}
         envs_out: list[dict] = []
+        # Общий запас на проект: значения родителя открываются один раз, а не
+        # заново в каждом наследнике. Чтение по ключу за раз на четырех
+        # окружениях по 3000 ключей занимало минуту.
+        memo: dict = {}
         for env in envs:
             values: list[dict] = []
             if project.e2e:
@@ -70,15 +74,12 @@ async def collect(session: AsyncSession, box: SealBox) -> dict:
                     }
                 )
                 continue
-            lost: list[str] = []
-            for secret, level in await secrets_store.effective_list(session, env.id):
-                try:
-                    value = await secrets_store.read_if_alive(session, box, secret)
-                except (envkeys.MissingKeyError, crypto.DecryptionError):
-                    # В аварийном архиве одно нечитаемое значение не должно
-                    # стоить всех остальных: оно называется отдельно.
-                    lost.append(f"{secret.path}:{secret.name}")
-                    continue
+            # В аварийном архиве одно нечитаемое значение не должно стоить всех
+            # остальных: оно называется отдельно.
+            lost: list[Secret] = []
+            plain = await secrets_store.values_of(session, box, env.id, memo, lost=lost)
+            for secret, level in await secrets_store.effective_list(session, env.id, memo):
+                value = plain.get((secret.path, secret.name))
                 if value is None:
                     continue
                 values.append(
@@ -98,7 +99,7 @@ async def collect(session: AsyncSession, box: SealBox) -> dict:
             if lost:
                 # Отдельным полем, а не note: note у breakglass значит
                 # "шифрование в браузере, значений нет".
-                out_env["unreadable"] = lost
+                out_env["unreadable"] = [f"{secret.path}:{secret.name}" for secret in lost]
             envs_out.append(out_env)
         projects_out.append(
             {

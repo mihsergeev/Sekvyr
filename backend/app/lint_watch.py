@@ -23,7 +23,7 @@ from datetime import date, datetime, timedelta, timezone
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import alerts, crypto, envkeys, lint, secrets_store
+from app import alerts, lint, secrets_store
 from app.audit import to_utc
 from app.models import Environment, LintMute, LintSeen, Project, Secret
 from app.sealbox import SealBox
@@ -62,7 +62,15 @@ async def _collect(session: AsyncSession, box: SealBox) -> list[tuple[int, str, 
     }
 
     projects = {p.id: p for p in await session.scalars(select(Project))}
-    for environment in await session.scalars(select(Environment)):
+    # Окружения проекта идут подряд и делят один запас значений: родителя
+    # иначе пришлось бы открывать заново для каждого наследника.
+    memo: dict = {}
+    seen = None
+    for environment in await session.scalars(
+        select(Environment).order_by(Environment.project_id, Environment.id)
+    ):
+        if environment.project_id != seen:
+            seen, memo = environment.project_id, {}
         project = projects.get(environment.project_id)
         if project is None or project.e2e:
             # Значения проекта шифрует браузер: сервер видит шифротекст, и
@@ -74,13 +82,10 @@ async def _collect(session: AsyncSession, box: SealBox) -> list[tuple[int, str, 
             if project.group_slug
             else f"{project.slug}/{environment.name}"
         )
-        for secret, _level in await secrets_store.effective_list(session, environment.id):
-            try:
-                value = await secrets_store.read_value(session, box, secret)
-            except (envkeys.MissingKeyError, crypto.DecryptionError, secrets_store.SecretNotFound):
-                # Одно нечитаемое значение не останавливает обход всей панели.
-                continue
-            for note in lint.inspect(secret.name, secret.path, value, environment.name):
+        # Одно нечитаемое значение не останавливает обход всей панели: lost.
+        plain = await secrets_store.values_of(session, box, environment.id, memo, lost=[])
+        for (path, name), value in plain.items():
+            for note in lint.inspect(name, path, value, environment.name):
                 if note.level != "bad":
                     continue
                 if (environment.id, note.path, note.name, note.code) in muted:

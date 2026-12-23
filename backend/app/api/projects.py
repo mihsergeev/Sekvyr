@@ -722,23 +722,16 @@ async def create_environment(
     copied = 0
     if source is not None:
         plain = await secrets_store.values_of(session, box, source.id)
-        for secret, _level in await secrets_store.effective_list(session, source.id):
-            value = plain.get((secret.path, secret.name))
-            if value is None:
-                continue
-            await secrets_store.set_value(
-                session,
-                box,
-                env_id=env.id,
-                path=secret.path,
-                name=secret.name,
-                value=value,
-                author=user.username,
-                comment=f"копия из {source.name}",
-                pending=False,
-                legacy_name=True,
-            )
-            copied += 1
+        copied = len(plain)
+        await secrets_store.set_values(
+            session,
+            box,
+            env_id=env.id,
+            rows=plain,
+            author=user.username,
+            comment=f"копия из {source.name}",
+            legacy_names=True,
+        )
         await audit.record(
             session,
             actor=user.username,

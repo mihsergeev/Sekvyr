@@ -11,6 +11,39 @@ router = APIRouter(tags=["system"])
 # healthcheck контейнера и ожидание в quickstart.
 DB_TIMEOUT = 3.0
 
+# Брошенные проверки: задаче нужна ссылка, пока она закрывает соединение.
+_abandoned: set[asyncio.Task] = set()
+
+
+async def _ping(session_factory) -> None:
+    async with session_factory() as session:
+        await session.execute(text("SELECT 1"))
+
+
+def _forget(task: asyncio.Task) -> None:
+    _abandoned.discard(task)
+    if not task.cancelled():
+        task.exception()  # прочитать, чтобы asyncio не жаловался в лог
+
+
+async def _db_answers(session_factory) -> bool:
+    """Отвечает ли база за DB_TIMEOUT.
+
+    Отдельной задачей, а не asyncio.timeout вокруг запроса: у зависшей базы
+    отмененный запрос еще закрывает соединение, это тоже ждет сеть, и вместо
+    трех секунд выходило пять. Ответ этого не ждет, а соединение задача
+    закрывает сама.
+    """
+    task = asyncio.create_task(_ping(session_factory))
+    try:
+        await asyncio.wait({task}, timeout=DB_TIMEOUT)
+        return task.done() and task.exception() is None
+    finally:
+        if not task.done():
+            _abandoned.add(task)
+            task.add_done_callback(_forget)
+            task.cancel()
+
 
 @router.get("/health")
 async def health(request: Request, response: Response) -> dict[str, str | bool]:
@@ -37,11 +70,7 @@ async def health(request: Request, response: Response) -> dict[str, str | bool]:
         # и её журнал должны читаться одинаково у всех, кто в нее смотрит.
         "timezone": settings.timezone,
     }
-    try:
-        async with asyncio.timeout(DB_TIMEOUT):
-            async with request.app.state.session_factory() as session:
-                await session.execute(text("SELECT 1"))
-    except Exception:
+    if not await _db_answers(request.app.state.session_factory):
         body["status"] = "degraded"
         body["db"] = "down"
         response.status_code = 503

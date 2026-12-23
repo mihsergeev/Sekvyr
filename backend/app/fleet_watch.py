@@ -169,12 +169,11 @@ async def sweep_digest(session_factory) -> bool:
             )
         ).all()
         total = sum(count for _actor, count in rows)
-        await settings_store.put(session, DIGEST_KEY, now.isoformat())
-        await session.commit()
-
-    if total == 0:
-        # Тихая неделя - тоже новость, но не та, ради которой стоит писать.
-        return False
+        if total == 0:
+            # Тихая неделя - тоже новость, но не та, ради которой стоит писать.
+            await settings_store.put(session, DIGEST_KEY, now.isoformat())
+            await session.commit()
+            return False
 
     lines = [f"🗓 Sekvyr: за неделю правок значений — {total}"]
     for actor, count in rows[:IN_MESSAGE]:
@@ -182,7 +181,13 @@ async def sweep_digest(session_factory) -> bool:
     if len(rows) > IN_MESSAGE:
         lines.append(f"…и ещё {len(rows) - IN_MESSAGE}")
 
-    await alerts.notify_later(session_factory, "\n".join(lines))
+    # Отметка "отправили" - только после доставки, как у остальных оповещений:
+    # канал, лежавший в эту минуту, иначе съедал сводку на неделю.
+    if not await alerts.notify_later(session_factory, "\n".join(lines)):
+        return False
+    async with session_factory() as session:
+        await settings_store.put(session, DIGEST_KEY, now.isoformat())
+        await session.commit()
     return True
 
 

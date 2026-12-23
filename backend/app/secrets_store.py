@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
+from dataclasses import dataclass
 
 from datetime import datetime, timezone
 
@@ -272,6 +273,10 @@ async def _plain(session: AsyncSession, box: SealBox, secret: Secret, version: S
         key = await envkeys.of_generation(
             session, box, secret.environment_id, version.env_key_generation
         )
+    return _decrypt(key, secret, version)
+
+
+def _decrypt(key: bytes, secret: Secret, version: SecretVersion) -> str:
     return crypto.decrypt(
         key,
         unb64(version.nonce),
@@ -329,6 +334,7 @@ async def values_of(
     env_id: int,
     memo: dict | None = None,
     only: set[int] | None = None,
+    lost: list[Secret] | None = None,
 ) -> dict[tuple[str, str], str]:
     """Все действующие значения окружения, включая унаследованные.
 
@@ -342,6 +348,10 @@ async def values_of(
     memo - общий запас на несколько окружений одного запроса (выгрузка
     проекта, список окружений): строки уровня, ключи окружений и открытые
     значения родителя берутся один раз, а не заново в каждом наследнике.
+
+    lost - куда складывать ключи, которые не открылись. Без него одно битое
+    значение роняет чтение целиком: приложению нельзя отдать неполный набор. А
+    аварийный архив и обход линтера из-за одного ключа остальные не теряют.
     """
     memo = {} if memo is None else memo
     rows = await effective_list(session, env_id, memo)
@@ -365,29 +375,24 @@ async def values_of(
             continue
         try:
             version = await _checked(session, secret, version)
+            place = (secret.environment_id, version.env_key_generation)
+            key = keys.get(place)
+            if key is None:
+                try:
+                    key = await envkeys.of_generation(session, box, *place)
+                except envkeys.MissingKeyError:
+                    # Смена ключа закоммитилась посреди прохода: см. _plain.
+                    out[(secret.path, secret.name)] = await _plain(session, box, secret, version)
+                    continue
+                keys[place] = key
+            plain = _decrypt(key, secret, version)
         except SecretNotFound:
             continue
-        place = (secret.environment_id, version.env_key_generation)
-        key = keys.get(place)
-        if key is None:
-            try:
-                key = await envkeys.of_generation(session, box, *place)
-            except envkeys.MissingKeyError:
-                # Смена ключа закоммитилась посреди прохода: см. _plain.
-                out[(secret.path, secret.name)] = await _plain(session, box, secret, version)
-                continue
-            keys[place] = key
-        plain = crypto.decrypt(
-            key,
-            unb64(version.nonce),
-            unb64(version.ciphertext),
-            crypto.value_aad(
-                env_id=secret.environment_id,
-                secret_id=secret.id,
-                name=version.name_at,
-                version=version.version,
-            ),
-        ).decode()
+        except (envkeys.MissingKeyError, crypto.DecryptionError):
+            if lost is None:
+                raise
+            lost.append(secret)
+            continue
         opened[version.id] = plain
         out[(secret.path, secret.name)] = plain
     return out
@@ -409,18 +414,48 @@ async def read_value(session: AsyncSession, box: SealBox, secret: Secret) -> str
     return await _plain(session, box, secret, version)
 
 
-async def read_if_alive(session: AsyncSession, box: SealBox, secret: Secret) -> str | None:
-    """Значение ключа из пачки или None, если ключ удалили, пока пачка читалась.
+@dataclass
+class _Ready:
+    """Что запись версии спрашивает у базы, прежде чем писать.
 
-    Список ключей и значения читаются разными запросами: удаление, закоммиченное
-    между ними, давало 404 на все окружение, и агент оставался без значений из-за
-    правки одного ключа. Исчезнувшего ключа в пачке просто нет, как если бы
-    список взяли мгновением позже.
+    Для одного ключа это несколько запросов, для пачки они те же самые: импорт
+    на 3000 ключей спрашивал каждый заново, 36 тысяч запросов и больше минуты.
+    Набирается под блокировкой окружения и живет до конца той же операции.
     """
-    try:
-        return await read_value(session, box, secret)
-    except SecretNotFound:
-        return None
+
+    e2e: bool
+    generation: int
+    key: bytes
+    # Старший номер версии и версии, которые новая сместит: действующая и
+    # ожидающие подтверждения.
+    last: dict[int, int]
+    standing: dict[int, list[SecretVersion]]
+
+
+async def _ready(
+    session: AsyncSession, box: SealBox, env_id: int, secret_ids: list[int]
+) -> _Ready:
+    generation, key = await envkeys.active(session, box, env_id)
+    ready = _Ready(await is_e2e(session, env_id), generation, key, {}, {})
+    # Кусками по 500, как в current_versions.
+    for start in range(0, len(secret_ids), 500):
+        chunk = secret_ids[start : start + 500]
+        rows = await session.execute(
+            select(SecretVersion.secret_id, func.max(SecretVersion.version))
+            .where(SecretVersion.secret_id.in_(chunk))
+            .group_by(SecretVersion.secret_id)
+        )
+        ready.last.update((secret_id, last) for secret_id, last in rows)
+        for version in await session.scalars(
+            select(SecretVersion)
+            .where(
+                SecretVersion.secret_id.in_(chunk),
+                SecretVersion.status.in_((STATUS_CURRENT, STATUS_PENDING)),
+            )
+            .execution_options(populate_existing=True)
+        ):
+            ready.standing.setdefault(version.secret_id, []).append(version)
+    return ready
 
 
 async def _add_version(
@@ -436,33 +471,30 @@ async def _add_version(
     comment: str,
     pending: bool = False,
     inherits: bool = False,
+    ready: _Ready | None = None,
 ) -> SecretVersion:
     await lock_env(session, secret.environment_id)
+    if ready is None:
+        ready = await _ready(session, box, secret.environment_id, [secret.id])
     # Вторая линия: откат, восстановление снимка и подтверждение пишут мимо
     # write_secret. Сейчас открытого текста в e2e-проекте взяться неоткуда
     # (включить режим можно только в проекте без истории), но любая будущая
     # дорога в обход проверки должна упираться в нее здесь. Проверка - под
     # блокировкой: см. is_e2e.
-    if value is not None and not deleted and not inherits and await is_e2e(
-        session, secret.environment_id
-    ):
+    if value is not None and not deleted and not inherits and ready.e2e:
         try:
             e2e.check_value(value)
         except e2e.FormatError as exc:
             raise SealedValueRequired(str(exc)) from exc
-    generation, key = await envkeys.active(session, box, secret.environment_id)
     # Номер следующий по порядку в любом случае: ожидающая версия - такая же
     # запись истории, просто еще не действующая. Нумеровать её отдельно значило
     # бы завести вторую систему счета, которую пришлось бы объяснять.
-    last = await session.scalar(
-        select(func.max(SecretVersion.version)).where(SecretVersion.secret_id == secret.id)
-    )
-    version_no = (last or 0) + 1
+    version_no = ready.last.get(secret.id, 0) + 1
 
     nonce_b64 = ciphertext_b64 = ""
     if not deleted and not inherits:
         nonce, ciphertext = crypto.encrypt(
-            key,
+            ready.key,
             (value or "").encode(),
             crypto.value_aad(
                 env_id=secret.environment_id,
@@ -477,15 +509,11 @@ async def _add_version(
     # действительно вступает в силу. Ожидающая подтверждения ничего не смещает:
     # до подтверждения приложения должны получать прежнее значение.
     if not pending:
-        previous = await session.scalar(
-            select(SecretVersion).where(
-                SecretVersion.secret_id == secret.id,
-                SecretVersion.status == STATUS_CURRENT,
-            )
-        )
-        if previous is not None:
-            previous.status = STATUS_SUPERSEDED
-        await _retire_pending(session, secret, author)
+        for previous in ready.standing.pop(secret.id, []):
+            if previous.status == STATUS_PENDING:
+                _retire(previous, author)
+            else:
+                previous.status = STATUS_SUPERSEDED
 
     # Уровень автора - на момент предложения: подтверждает роль выше него, и
     # понижение автора потом не должно открывать правку его прежним равным.
@@ -505,7 +533,7 @@ async def _add_version(
         inherits=inherits,
         nonce=nonce_b64,
         ciphertext=ciphertext_b64,
-        env_key_generation=generation,
+        env_key_generation=ready.generation,
         status=STATUS_PENDING if pending else STATUS_CURRENT,
         author=author,
         author_level=author_level,
@@ -513,6 +541,8 @@ async def _add_version(
         multiline="\n" in (value or ""),
     )
     session.add(version)
+    ready.last[secret.id] = version_no
+    ready.standing.setdefault(secret.id, []).append(version)
     if not pending:
         secret.current_version = version_no
         # "наследуется" для списка ключей окружения - то же, что "своего значения
@@ -523,25 +553,43 @@ async def _add_version(
     return version
 
 
-async def _retire_pending(
-    session: AsyncSession, secret: Secret, reviewer: str, below: int | None = None
-) -> None:
-    """Ожидающие правки ключа, которые устарели: ключ изменили иначе.
+def _retire(stale: SecretVersion, reviewer: str) -> None:
+    """Ожидающая правка ключа устарела: ключ изменили иначе.
 
-    Их предлагали к прежнему значению, имени или папке. Подтвержденная позже,
+    Ее предлагали к прежнему значению, имени или папке. Подтвержденная позже,
     такая правка молча затерла бы свежий хотфикс, вернула бы удаленный ключ
     или откатила бы переименование.
     """
-    query = select(SecretVersion).where(
-        SecretVersion.secret_id == secret.id, SecretVersion.status == STATUS_PENDING
+    stale.status = STATUS_REJECTED
+    stale.reviewed_by = reviewer
+    stale.reviewed_at = datetime.now(timezone.utc)
+    stale.review_note = STALE_NOTE
+
+
+async def _pending_of(session: AsyncSession, secret: Secret) -> list[SecretVersion]:
+    return list(
+        await session.scalars(
+            select(SecretVersion).where(
+                SecretVersion.secret_id == secret.id, SecretVersion.status == STATUS_PENDING
+            )
+        )
     )
-    if below is not None:
-        query = query.where(SecretVersion.version < below)
-    for stale in await session.scalars(query):
-        stale.status = STATUS_REJECTED
-        stale.reviewed_by = reviewer
-        stale.reviewed_at = datetime.now(timezone.utc)
-        stale.review_note = STALE_NOTE
+
+
+async def _move_rows(session: AsyncSession, moves: list[tuple[Secret, str, str]]) -> None:
+    """Дать ключам новые места (папка, имя), в том числе занятые друг другом.
+
+    Место в окружении уникально, поэтому обмен идет в два шага: сначала все
+    строки уходят под имена, которых у ключей не бывает, потом встают на свои
+    места. Это только строки внутри транзакции: в версии временные имена не
+    попадают.
+    """
+    for secret, _path, _name in moves:
+        secret.name = f"\x01{secret.id}"
+    await session.flush()
+    for secret, path, name in moves:
+        secret.path, secret.name = path, name
+    await session.flush()
 
 
 class SealedValueRequired(Exception):
@@ -715,6 +763,57 @@ async def set_value(
         comment=comment,
         pending=pending,
     )
+
+
+async def set_values(
+    session: AsyncSession,
+    box: SealBox,
+    *,
+    env_id: int,
+    rows: dict[tuple[str, str], str],
+    author: str,
+    comment: str,
+    legacy_names: bool = False,
+) -> None:
+    """set_value для многих ключей разом: (папка, имя) -> значение.
+
+    Правила и итог те же, что у записи по одному, а запросов - на пачку, а не
+    на ключ. Папки приходят нормализованными.
+    """
+    for path, name in rows:
+        check_name(name, legacy=legacy_names)
+        check_path(path)
+    if not rows:
+        return
+    await lock_env(session, env_id)
+    known = {
+        (secret.path, secret.name): secret
+        for secret in await session.scalars(select(Secret).where(Secret.environment_id == env_id))
+    }
+    fresh = [place for place in rows if place not in known]
+    for path, name in fresh:
+        known[(path, name)] = Secret(environment_id=env_id, path=path, name=name, current_version=0)
+    session.add_all([known[place] for place in fresh])
+    # id нужны для адресов шифротекста, как в set_value.
+    await session.flush()
+    ready = await _ready(session, box, env_id, [known[place].id for place in rows])
+    for place, value in rows.items():
+        secret = known[place]
+        if secret.deleted:
+            # Срок замены был про прежнее значение: см. set_value.
+            secret.expires_at = None
+        await _add_version(
+            session,
+            box,
+            secret,
+            value=value,
+            name=secret.name,
+            path=secret.path,
+            deleted=False,
+            author=author,
+            comment=comment,
+            ready=ready,
+        )
 
 
 async def delete_secret(
@@ -924,9 +1023,18 @@ async def rename(
             "под этим именем здесь хранится история удаленного или взятого у "
             "родителя ключа: верните его из истории или выберите другое имя"
         )
-    if busy is not None:
+    if busy is not None and busy.current_version:
         raise ValueError("ключ с таким именем здесь уже есть")
+    if busy is not None and await _pending_of(session, busy):
+        raise ValueError(
+            "под этим именем ждет подтверждения новый ключ: дождитесь решения или выберите другое имя"
+        )
     value = await read_value(session, box, secret)
+    if busy is not None:
+        # Новый ключ, который предложили и отклонили: значения у него не было,
+        # в списке его нет, и держать имя он не должен. Места меняются, а не
+        # стираются: отказ остается в истории.
+        await _move_rows(session, [(busy, secret.path, secret.name), (secret, new_path, new_name)])
     return await _add_version(
         session,
         box,
@@ -1188,34 +1296,34 @@ async def import_env(
     поверх рабочего окружения - самый простой способ незаметно испортить прод,
     и по умолчанию он должен быть безопасным.
     """
-    created = updated = 0
-    skipped: list[str] = []
+    # Повтор имени в файле: побеждает последняя строка, как у docker compose.
+    # Раньше без перезаписи побеждала первая, а с перезаписью последняя.
+    wanted = {
+        (normalize_path(folder), name): value for folder, name, value in parse_env(text, path)
+    }
     # Проверки "уже есть" - под блокировкой: без нее ключ, заведенный руками,
     # пока импорт ждал, перезаписывался импортом без перезаписи.
     await lock_env(session, env_id)
-    for folder, name, value in parse_env(text, path):
-        existing = await get_secret(session, env_id, folder, name)
-        # Без перезаписи нельзя трогать и значение, которое окружение берет у
-        # родителя: свое значение поверх него - такая же замена действующего.
-        if not overwrite and await resolve(session, env_id, folder, name) is not None:
-            skipped.append(name)
-            continue
-        was = existing is not None and not existing.deleted
-        await set_value(
-            session,
-            box,
-            env_id=env_id,
-            path=folder,
-            name=name,
-            value=value,
-            author=author,
-            comment="импорт .env",
+    # Без перезаписи нельзя трогать и значение, которое окружение берет у
+    # родителя: свое значение поверх него - такая же замена действующего.
+    taken: set[tuple[str, str]] = set()
+    if not overwrite:
+        taken = {(s.path, s.name) for s, _level in await effective_list(session, env_id)}
+    skipped = [name for folder, name in wanted if (folder, name) in taken]
+    rows = {place: value for place, value in wanted.items() if place not in taken}
+    own = {
+        (path, name)
+        for path, name in await session.execute(
+            select(Secret.path, Secret.name).where(
+                Secret.environment_id == env_id, Secret.deleted.is_(False)
+            )
         )
-        if was:
-            updated += 1
-        else:
-            created += 1
-    return created, updated, skipped
+    }
+    await set_values(
+        session, box, env_id=env_id, rows=rows, author=author, comment="импорт .env"
+    )
+    updated = sum(place in own for place in rows)
+    return len(rows) - updated, updated, skipped
 
 
 # --- снимки окружения ------------------------------------------------------
@@ -1273,20 +1381,60 @@ def _state(version: SecretVersion | None) -> str:
     return "value"
 
 
-async def _snapshot_steps(
-    session: AsyncSession, snapshot: EnvSnapshot
-) -> list[tuple[Secret, str, SecretVersion | None]]:
+Place = tuple[str, str]  # папка и имя
+
+
+@dataclass
+class _Step:
+    """Шаг восстановления снимка и место, на котором ключ окажется после него."""
+
+    secret: Secret
+    # delete - поставить удаление, inherit - снова брать у родителя
+    # (inherit-gone - а у родителя такого ключа уже нет), restore - вернуть
+    # значение версии, aside - только уступить имя.
+    kind: str
+    version: SecretVersion | None
+    place: Place
+    was: str  # что ключ отдает сейчас: см. _state
+    # Удаление, которому нужно имя из снимка: оно прячет значение родителя.
+    hides: bool = False
+
+    @property
+    def moves(self) -> bool:
+        return self.place != (self.secret.path, self.secret.name)
+
+    @property
+    def kept(self) -> bool:
+        """Значение вернется, а прежнее имя - нет: его держит другое значение."""
+        return self.kind == "restore" and self.place != (self.version.path_at, self.version.name_at)
+
+
+async def _snapshot_steps(session: AsyncSession, snapshot: EnvSnapshot) -> list[_Step]:
     """Что нужно сделать, чтобы окружение стало как в снимке.
 
-    Шаги: delete (поставить удаление), inherit (снова брать у родителя), restore
-    (вернуть значение версии). Сравнивается то, что ключ отдает сейчас, а не
-    флаг deleted строки: им помечены и удаление, и "взять у родителя", а
-    удаление в дочернем окружении еще и прячет значение родителя.
+    По этим шагам строится и предпросмотр, и само восстановление. Сравнивается
+    то, что ключ отдает сейчас, а не флаг deleted строки: им помечены и
+    удаление, и "взять у родителя", а удаление в дочернем окружении еще и прячет
+    значение родителя.
     """
-    items = {
-        item.secret_id: item.version
-        for item in await session.scalars(
-            select(EnvSnapshotItem).where(EnvSnapshotItem.snapshot_id == snapshot.id)
+    items = set(
+        await session.scalars(
+            select(EnvSnapshotItem.secret_id).where(EnvSnapshotItem.snapshot_id == snapshot.id)
+        )
+    )
+    # Версии перечитываются: смена ключа окружения, закоммиченная, пока
+    # восстановление ждало блокировку, перешифровала и их.
+    wanted = {
+        version.secret_id: version
+        for version in await session.scalars(
+            select(SecretVersion)
+            .join(
+                EnvSnapshotItem,
+                (EnvSnapshotItem.secret_id == SecretVersion.secret_id)
+                & (EnvSnapshotItem.version == SecretVersion.version),
+            )
+            .where(EnvSnapshotItem.snapshot_id == snapshot.id)
+            .execution_options(populate_existing=True)
         )
     }
     secrets = list(
@@ -1301,17 +1449,24 @@ async def _snapshot_steps(
     has_parent = environment is not None and environment.parent_id is not None
     # Что родитель отдает сейчас: ключ, которого у родителя нет, после
     # возврата к наследованию просто исчезает, и план должен так и сказать.
-    from_parent: set[tuple[str, str]] = set()
+    from_parent: set[Place] = set()
     if has_parent:
         from_parent = {
             (s.path, s.name) for s, _level in await effective_list(session, environment.parent_id)
         }
-    steps: list[tuple[Secret, str, SecretVersion | None]] = []
+    steps: list[_Step] = []
+    # Ключи, которым после восстановления есть что держать на своем месте:
+    # значение или удаление, прячущее родительское. Остальные имя уступают.
+    holders: list[Secret] = []
+    places: dict[int, Place] = {}
     for secret in secrets:
         now = current.get(secret.id)
         state = _state(now)
-        wanted = items.get(secret.id)
-        if wanted is None:
+        here = places[secret.id] = (secret.path, secret.name)
+        version = wanted.get(secret.id)
+        target = _state(version)
+        kind = ""
+        if secret.id not in items:
             # Своей строки у ключа в снимке не было. В окружении с родителем это
             # значит "брали у родителя": свое значение и удаление (которое прячет
             # родительское) возвращаются к наследованию, а не удаляются - иначе
@@ -1319,33 +1474,80 @@ async def _snapshot_steps(
             # убирать нужно только действующее значение.
             if has_parent:
                 if state in ("value", "deleted"):
-                    gone = state == "value" and (secret.path, secret.name) not in from_parent
-                    steps.append((secret, "inherit-gone" if gone else "inherit", None))
+                    gone = state == "value" and here not in from_parent
+                    kind = "inherit-gone" if gone else "inherit"
             elif state == "value":
-                steps.append((secret, "delete", None))
-            continue
-        if now is not None and wanted == now.version:
-            continue
-        version = await get_version(session, secret, wanted)
-        if version is None:
-            continue
-        target = _state(version)
-        if target == "deleted":
-            if state != "deleted":
-                steps.append((secret, "delete", version))
+                kind = "delete"
+        elif version is None or (now is not None and version.version == now.version):
+            # Возвращать нечего или ключ и так на этой версии.
+            if state == "value" or (state == "deleted" and has_parent):
+                holders.append(secret)
+        elif target == "deleted":
+            if state != "deleted" or (has_parent and here != (version.path_at, version.name_at)):
+                kind = "delete"
+            if has_parent:
+                # Удаление прячет значение родителя по имени, поэтому и имя
+                # нужно то, что было в снимке.
+                holders.append(secret)
+                places[secret.id] = (version.path_at, version.name_at)
         elif target == "inherits":
             if state != "inherits":
                 # В снимке ключ брался у родителя, а у родителя его больше нет:
                 # возврат к наследованию его убирает, и это удаление.
-                gone = state == "value" and (secret.path, secret.name) not in from_parent
-                steps.append((secret, "inherit-gone" if gone else "inherit", version))
+                gone = state == "value" and here not in from_parent
+                kind = "inherit-gone" if gone else "inherit"
         else:
-            steps.append((secret, "restore", version))
+            kind = "restore"
+            holders.append(secret)
+            places[secret.id] = (version.path_at, version.name_at)
+        if kind:
+            hides = has_parent and target == "deleted"
+            steps.append(_Step(secret, kind, version, here, state, hides))
+    _settle(secrets, holders, places)
+    stepped = {step.secret.id: step for step in steps}
+    for secret in secrets:
+        step = stepped.get(secret.id)
+        if step is not None:
+            step.place = places[secret.id]
+        elif places[secret.id] != (secret.path, secret.name):
+            now = current.get(secret.id)
+            steps.append(_Step(secret, "aside", now, places[secret.id], _state(now)))
     return steps
 
 
+def _settle(secrets: list[Secret], holders: list[Secret], places: dict[int, Place]) -> None:
+    """Развести ключи по местам: в окружении место уникально.
+
+    holders - кому место нужно, places - кто куда хочет; итог пишется туда же.
+    Раньше ключи возвращались по очереди, и занятое имя оставляло значение под
+    нынешним: после обмена имен значения так и лежали переставленными, а снимок
+    до ротации DB_URL -> DB_URL_OLD не возвращал DB_URL вовсе.
+    """
+    here = {secret.id: (secret.path, secret.name) for secret in secrets}
+    # Два ключа на одно место в исправном снимке невозможны, но строки прежних
+    # версий бывали с именем, разошедшимся с версией. Тогда место за тем, кто
+    # на нем стоит или идет раньше, а второй остается при нынешнем имени.
+    while True:
+        owners: dict[Place, Secret] = {}
+        for secret in sorted(holders, key=lambda s: places[s.id] != here[s.id]):
+            if owners.setdefault(places[secret.id], secret) is not secret:
+                places[secret.id] = here[secret.id]
+                break
+        else:
+            break
+    held = {secret.id for secret in holders}
+    for secret in secrets:
+        # Удаленный или пустой ключ на месте вернувшегося встает туда, откуда
+        # тот ушел (а если и там уже новый хозяин - откуда ушел он): история
+        # двух ключей не сливается, и ничье имя не теряется.
+        if secret.id in held:
+            continue
+        while places[secret.id] in owners:
+            places[secret.id] = here[owners[places[secret.id]].id]
+
+
 async def snapshot_plan(
-    session: AsyncSession, snapshot: EnvSnapshot
+    session: AsyncSession, snapshot: EnvSnapshot, can_list: Callable[[str], bool]
 ) -> list[tuple[str, str, str]]:
     """Что произойдет при восстановлении: список (путь, имя, действие).
 
@@ -1353,26 +1555,55 @@ async def snapshot_plan(
     ПОСЛЕ снимка, восстановление удаляет - иначе это было бы не "вернуть как
     было", а "долить старое поверх нового". Узнавать об этом лучше до, а не по
     журналу после.
+
+    Ключи в папках, которых человек не видит, в план не попадают, и прежнее
+    место ключа в такой папке не называется.
     """
     plan: list[tuple[str, str, str]] = []
-    for secret, step, version in await _snapshot_steps(session, snapshot):
-        if step == "delete":
-            plan.append((secret.path, secret.name, "удалить"))
-        elif step == "inherit-gone":
-            plan.append((secret.path, secret.name, "убрать: у родителя такого ключа нет"))
-        elif step == "inherit":
-            plan.append((secret.path, secret.name, "вернуть к наследованию"))
+
+    def add(place: Place, action: str) -> None:
+        if can_list(place[0]):
+            plan.append((*place, action))
+
+    for step in await _snapshot_steps(session, snapshot):
+        here = (step.secret.path, step.secret.name)
+        if step.kind == "delete":
+            if step.hides and step.moves:
+                add(step.place, "скрыть значение родителя, как в снимке")
+            if step.was != "deleted":
+                add(here, "удалить")
+        elif step.kind == "inherit-gone":
+            add(here, "убрать: у родителя такого ключа нет")
+        elif step.kind == "inherit":
+            add(here, "вернуть к наследованию")
+        elif step.kind == "aside":
+            if await _pending_of(session, step.secret):
+                add(here, "снять ожидающую правку: имя возвращается прежнему ключу")
+        elif step.kept:
+            add(here, f"вернуть версию {step.version.version} под нынешним именем: прежнее занято")
+        elif not step.moves:
+            add(here, f"вернуть версию {step.version.version}")
+        elif can_list(step.place[0]):
+            was = step.place[1] if step.place[0] == "/" else "/".join(step.place)
+            add(here, f"вернуть версию {step.version.version} под прежним именем {was}")
         else:
-            plan.append((secret.path, secret.name, f"вернуть версию {version.version}"))
+            add(here, f"вернуть версию {step.version.version} в закрытую папку")
     return plan
+
+
+async def snapshot_paths(session: AsyncSession, snapshot: EnvSnapshot) -> set[str]:
+    """Папки, в которых восстановление что-то меняет: на них нужно право записи."""
+    steps = await _snapshot_steps(session, snapshot)
+    return {step.secret.path for step in steps} | {step.place[0] for step in steps}
 
 
 async def snapshot_removals(session: AsyncSession, snapshot: EnvSnapshot) -> set[str]:
     """Папки ключей, которые восстановление уберет: на это нужно право удалять."""
     return {
-        secret.path
-        for secret, step, _version in await _snapshot_steps(session, snapshot)
-        if step in ("delete", "inherit-gone")
+        path
+        for step in await _snapshot_steps(session, snapshot)
+        if step.kind in ("delete", "inherit-gone")
+        for path in (step.secret.path, step.place[0] if step.hides else step.secret.path)
     }
 
 
@@ -1388,69 +1619,90 @@ async def snapshot_restore(
     *,
     author: str,
     can_read: Callable[[str], bool] | None = None,
-) -> tuple[int, int]:
-    """Восстанавливает окружение к снимку. Возвращает (возвращено, удалено).
+) -> tuple[int, int, list[Place]]:
+    """Восстанавливает окружение к снимку. Возвращает (возвращено, удалено,
+    ключи, оставшиеся под нынешним именем: прежнее занято).
 
     Каждое изменение - новая версия, поэтому неудачное восстановление
     откатывается тем же способом, что и все остальное: снимком "до".
     """
     restored = removed = 0
     note = f"снимок «{snapshot.name}»"
-    await lock_env(session, snapshot.environment_id)
+    env_id = snapshot.environment_id
+    await lock_env(session, env_id)
     # Снимок без строк читался бы как "в момент снимка ключей не было", и
     # восстановление удаленного параллельно снимка стирало окружение целиком.
     if not await snapshot_exists(session, snapshot.id):
         raise SnapshotGone()
-    for secret, step, version in await _snapshot_steps(session, snapshot):
-        if step == "delete":
-            await delete_secret(session, box, secret, author=author, comment=note)
+    steps = await _snapshot_steps(session, snapshot)
+    if not steps:
+        return 0, 0, []
+    for step in steps:
+        # Значение уходит из своей папки под нынешнее имя: это чтение той
+        # папки. Решается здесь, в момент переноса и под блокировкой: проверка
+        # заранее ошибалась и в порядке шагов, и в гонке с записью, занявшей
+        # место после проверки.
+        if step.kept and can_read is not None:
+            if step.version.path_at != step.place[0] and not can_read(step.version.path_at):
+                raise RestoreCrossesFolder(step.version.path_at)
+    kept = [step.place for step in steps if step.kept]
+    values = await _open_versions(
+        session, box, [(step.secret, step.version) for step in steps if step.kind == "restore"]
+    )
+    ready = await _ready(session, box, env_id, [step.secret.id for step in steps])
+    await _move_rows(session, [(step.secret, *step.place) for step in steps if step.moves])
+    for step in steps:
+        path, name = step.place
+        comment, value, inherits = note, None, False
+        if step.kind == "restore":
+            value = values[step.version.id]
+            comment = f"{note}, версия {step.version.version}"
+            restored += 1
+        elif step.kind == "delete":
             removed += 1
-            continue
-        if step in ("inherit", "inherit-gone"):
-            if step == "inherit-gone":
+        elif step.kind == "aside":
+            if step.version is None:
+                # Действующей версии не было, только предложенная: правку
+                # предлагали к имени, которое вернулось прежнему ключу.
+                for stale in ready.standing.get(step.secret.id, []):
+                    _retire(stale, author)
+                continue
+            comment = f"{note}: имя возвращено прежнему ключу"
+            inherits = step.version.inherits
+        else:
+            inherits = True
+            if step.kind == "inherit-gone":
                 removed += 1
             else:
                 restored += 1
-            await _add_version(
-                session,
-                box,
-                secret,
-                value=None,
-                name=secret.name,
-                path=secret.path,
-                deleted=False,
-                inherits=True,
-                author=author,
-                comment=note,
-            )
-            continue
-        value = await _plain(session, box, secret, version)
-        # Имя и папка - как в снимке, если они свободны. После "переименовал и
-        # завел старое имя заново" прежнее имя занято другим ключом, и тогда
-        # значение возвращается под нынешним именем, а не роняет восстановление.
-        name, path = version.name_at, version.path_at
-        busy = await get_secret(session, secret.environment_id, path, name)
-        if busy is not None and busy.id != secret.id:
-            # Значение уходит из своей папки под нынешнее имя: это чтение той
-            # папки. Решается здесь, в момент переноса и под блокировкой: проверка
-            # заранее ошибалась и в порядке шагов (предыдущий шаг освобождал
-            # место), и в гонке с записью, занявшей место после проверки.
-            if version.path_at != secret.path and can_read is not None and not can_read(version.path_at):
-                raise RestoreCrossesFolder(version.path_at)
-            name, path = secret.name, secret.path
         await _add_version(
             session,
             box,
-            secret,
+            step.secret,
             value=value,
             name=name,
             path=path,
-            deleted=False,
+            deleted=value is None and not inherits,
+            inherits=inherits,
             author=author,
-            comment=f"{note}, версия {version.version}",
+            comment=comment,
+            ready=ready,
         )
-        restored += 1
-    return restored, removed
+    return restored, removed, kept
+
+
+async def _open_versions(
+    session: AsyncSession, box: SealBox, pairs: list[tuple[Secret, SecretVersion]]
+) -> dict[int, str]:
+    """Открытый текст многих версий под блокировкой их окружения."""
+    keys: dict[tuple[int, int], bytes] = {}
+    out: dict[int, str] = {}
+    for secret, version in pairs:
+        place = (secret.environment_id, version.env_key_generation)
+        if place not in keys:
+            keys[place] = await envkeys.of_generation(session, box, *place)
+        out[version.id] = _decrypt(keys[place], secret, version)
+    return out
 
 
 async def snapshot_items_count(
@@ -1521,7 +1773,9 @@ async def approve_version(
     )
     if newer is not None:
         raise StaleProposal()
-    await _retire_pending(session, secret, reviewer, below=version.version)
+    for stale in await _pending_of(session, secret):
+        if stale.version < version.version:
+            _retire(stale, reviewer)
     previous = await session.scalar(
         select(SecretVersion).where(
             SecretVersion.secret_id == secret.id, SecretVersion.status == STATUS_CURRENT

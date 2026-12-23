@@ -265,21 +265,22 @@ async def infisical_projects(
     return [ProjectOut(**row) for row in rows]
 
 
-_ABSENT = object()
+async def _values_now(
+    session, box, env_id: int, places: set[tuple[str, str]]
+) -> dict[tuple[str, str], str]:
+    """Что окружение отдает по этим ключам сейчас, с учетом наследования.
 
-
-async def _effective_value(session, box, env_id: int, folder: str, name: str):
-    """Что окружение отдает по этому ключу сейчас, с учетом наследования, или
-    _ABSENT. Как у импорта: перенос без перезаписи не должен ставить свое
-    значение поверх родительского, а ключ, у которого есть только ожидающая
-    правка, действующего значения не имеет."""
-    found = await secrets_store.resolve(session, env_id, folder, name)
-    if found is None:
-        return _ABSENT
-    try:
-        return await secrets_store.read_value(session, box, found[0])
-    except secrets_store.SecretNotFound:
-        return _ABSENT
+    Как у импорта: перенос без перезаписи не должен ставить свое значение
+    поверх родительского, а ключ, у которого есть только ожидающая правка,
+    действующего значения не имеет - его здесь нет. Прочие ключи окружения не
+    открываются."""
+    memo: dict = {}
+    only = {
+        secret.id
+        for secret, _level in await secrets_store.effective_list(session, env_id, memo)
+        if (secret.path, secret.name) in places
+    }
+    return await secrets_store.values_of(session, box, env_id, memo, only=only)
 
 
 @router.post("/preview", response_model=PreviewOut)
@@ -299,6 +300,22 @@ async def preview(
         session, user, env, {_folder(body.target_path, item.path) for item in fetched.items}
     )
 
+    # Право - по папке, а не по ключу: у тысяч ключей папок единицы.
+    folders = {_folder(body.target_path, item.path) for item in fetched.items}
+    listable = {f for f in folders if await _listable(session, user, env, f)}
+    readable = {f for f in folders if await _readable(session, user, env, f)}
+    now = await _values_now(
+        session,
+        box,
+        body.environment_id,
+        {
+            (folder, item.name)
+            for item in fetched.items
+            if (folder := _folder(body.target_path, item.path)) in listable
+            and not (item.skip or _problem(folder, item.name))
+        },
+    )
+
     rows: list[RowOut] = []
     create = update = same = write = skip = 0
     for item in fetched.items:
@@ -310,16 +327,16 @@ async def preview(
             )
             skip += 1
             continue
-        if not await _listable(session, user, env, folder):
+        if folder not in listable:
             action = "записать"
             write += 1
             rows.append(RowOut(path=folder, name=item.name, action=action, size=len(item.value)))
             continue
-        current = await _effective_value(session, box, body.environment_id, folder, item.name)
-        if current is _ABSENT:
+        current = now.get((folder, item.name))
+        if current is None:
             action = "создать"
             create += 1
-        elif await _readable(session, user, env, folder) and current == item.value:
+        elif folder in readable and current == item.value:
             action = "совпадает"
             same += 1
         else:
@@ -362,6 +379,15 @@ async def apply(
     # Как у импорта: "уже есть" решается под блокировкой, иначе ключ, заведенный
     # руками, пока перенос ждал, перезаписывался переносом без перезаписи.
     await secrets_store.lock_env(session, body.environment_id)
+    folders = {_folder(body.target_path, item.path) for item in fetched.items}
+    readable = {f for f in folders if await _readable(session, user, env, f)}
+    now = await _values_now(
+        session,
+        box,
+        body.environment_id,
+        {(_folder(body.target_path, i.path), i.name) for i in fetched.items if not i.skip},
+    )
+    rows: dict[tuple[str, str], str] = {}
     for item in fetched.items:
         folder = _folder(body.target_path, item.path)
         if item.skip:
@@ -370,9 +396,10 @@ async def apply(
             what = BAD_TEXT if item.skip == BAD_TEXT else "нет значения"
             skipped.append(f"{item.name} ({what})")
             continue
-        current = await _effective_value(session, box, body.environment_id, folder, item.name)
-        alive = current is not _ABSENT
-        if alive and await _readable(session, user, env, folder) and current == item.value:
+        place = (folder, item.name)
+        current = now.get(place)
+        alive = current is not None
+        if alive and folder in readable and current == item.value:
             # Одинаковое значение - не повод плодить версию: история должна
             # показывать изменения, а не факт запуска переноса. И в пропущенные
             # такой ключ не идет: "пропущено 40" о совпадающих значениях звучит
@@ -381,32 +408,31 @@ async def apply(
         if alive and not body.overwrite:
             skipped.append(item.name)
             continue
-        try:
-            await secrets_store.set_value(
-                session,
-                box,
-                env_id=body.environment_id,
-                path=folder,
-                name=item.name,
-                value=item.value,
-                author=user.username,
-                comment=f"перенос из {body.source}",
-            )
-        except secrets_store.BadName as exc:
+        what = _problem(folder, item.name)
+        if what:
             # В Vault имя поля и путь могут быть любыми. Один такой ключ не
             # повод ронять весь перенос: он попадает в пропущенные с
             # объяснением, и объяснение говорит, что именно не так.
-            what = "недопустимая папка" if str(exc).startswith("папка") else "недопустимое имя"
             skipped.append(f"{item.name} ({what})")
             continue
-        except secrets_store.SealedValueRequired as exc:
-            # Перенести открытые значения в проект с шифрованием в браузере
-            # нельзя: их некому запечатать - ключа проекта у сервера нет.
-            raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+        rows[place] = now[place] = item.value
         if alive:
             updated += 1
         else:
             created += 1
+    try:
+        await secrets_store.set_values(
+            session,
+            box,
+            env_id=body.environment_id,
+            rows=rows,
+            author=user.username,
+            comment=f"перенос из {body.source}",
+        )
+    except secrets_store.SealedValueRequired as exc:
+        # Перенести открытые значения в проект с шифрованием в браузере
+        # нельзя: их некому запечатать - ключа проекта у сервера нет.
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
 
     await audit.record(
         session,

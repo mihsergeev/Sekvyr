@@ -238,8 +238,9 @@ async def test_snapshot_after_rename_and_reuse_of_the_name(
     await _put(client, owner_headers, env_id, "A", "two")
     result = await _restore(client, owner_headers, env_id, snap)
     assert result["removed"] == 1
-    assert await _value(client, owner_headers, env_id, "B") == "one"
-    assert await _value(client, owner_headers, env_id, "A") == 404
+    # Возвращается и имя: раньше значение оставалось под B, а A пропадал.
+    assert await _value(client, owner_headers, env_id, "A") == "one"
+    assert await _value(client, owner_headers, env_id, "B") == 404
 
 
 async def test_no_current_value_is_404_not_500(client: httpx.AsyncClient, owner_headers, env_id):

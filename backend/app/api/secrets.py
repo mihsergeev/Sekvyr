@@ -514,6 +514,9 @@ class PlanRow(BaseModel):
 class RestoreOut(BaseModel):
     restored: int
     removed: int
+    # Ключи, которым не удалось вернуть прежнее имя: его держит другое значение.
+    # Поля нет, если вернулись все, а так бывает всегда, пока снимок цел.
+    kept: list[str] | None = None
 
 
 async def _secret_or_404(session, env_id: int, path: str, name: str):
@@ -1303,6 +1306,9 @@ async def idle_secrets(
                 AuditLog.ts >= since,
                 AuditLog.target.like(f"{env}:%"),
             )
+            # Без distinct сюда приезжала строка на каждое чтение: на большом
+            # журнале разбор сотен тысяч повторов останавливал всю панель.
+            .distinct()
         )
         seen.update(target for target in rows if target)
 
@@ -2027,14 +2033,16 @@ async def snapshot_plan(
     env = await _guard_any(session, user, env_id, access.LIST)
     can_list = await _checker(session, user, env, access.LIST)
     snapshot = await _snapshot_or_404(session, env_id, snapshot_id)
-    plan = await secrets_store.snapshot_plan(session, snapshot)
-    return [PlanRow(path=p, name=n, action=a) for p, n, a in plan if can_list(p)]
+    plan = await secrets_store.snapshot_plan(session, snapshot, can_list)
+    return [PlanRow(path=p, name=n, action=a) for p, n, a in plan]
 
 
 SNAPSHOT_GONE = "Снимок удалили, пока шло восстановление: окружение не тронуто"
 
 
-@router.post("/snapshots/{snapshot_id}/restore", response_model=RestoreOut)
+@router.post(
+    "/snapshots/{snapshot_id}/restore", response_model=RestoreOut, response_model_exclude_none=True
+)
 async def restore_snapshot(
     env_id: int,
     snapshot_id: int,
@@ -2048,7 +2056,7 @@ async def restore_snapshot(
     env = await _guard_whole(session, user, env_id, access.WRITE)
     await refuse_below_threshold(session, user, env)
     snapshot = await _snapshot_or_404(session, env_id, snapshot_id)
-    plan_paths = {p for p, _n, _a in await secrets_store.snapshot_plan(session, snapshot)}
+    plan_paths = await secrets_store.snapshot_paths(session, snapshot)
     if not await access.covers_whole(session, user, access.WRITE, env.project_id, env.id, plan_paths):
         raise HTTPException(
             status.HTTP_403_FORBIDDEN,
@@ -2070,7 +2078,7 @@ async def restore_snapshot(
             "Восстановление уберет ключи, заведенные после снимка, а права удалять их у вас нет",
         )
     try:
-        restored, removed = await secrets_store.snapshot_restore(
+        restored, removed, kept = await secrets_store.snapshot_restore(
             session, box, snapshot, author=user.username, can_read=can_read
         )
     except secrets_store.SnapshotGone as exc:
@@ -2089,11 +2097,20 @@ async def restore_snapshot(
         actor=user.username,
         action="snapshot_restored",
         target=f"{env_id}:{snapshot.name}",
-        detail=f"возвращено {restored}, удалено {removed}",
+        detail=(
+            f"возвращено {restored}, удалено {removed}, без прежнего имени {len(kept)}"
+            if kept
+            else f"возвращено {restored}, удалено {removed}"
+        ),
         ip=peer_ip(request),
     )
     await session.commit()
-    return RestoreOut(restored=restored, removed=removed)
+    can_list = await _checker(session, user, env, access.LIST)
+    return RestoreOut(
+        restored=restored,
+        removed=removed,
+        kept=[f"{path}:{name}" for path, name in kept if can_list(path)] or None,
+    )
 
 
 @router.delete("/snapshots/{snapshot_id}", status_code=status.HTTP_204_NO_CONTENT)

@@ -105,7 +105,13 @@ class AuditLog(Base):
     prev_chain: Mapped[str] = mapped_column(String(64), default="")
     chain: Mapped[str] = mapped_column(String(64), default="")
 
-    __table_args__ = (Index("ix_audit_log_ts", "ts"),)
+    # По target ищут историю и чтения окружения: "12" и всё, что начинается с
+    # "12:". Для поиска по началу строки Postgres нужен text_pattern_ops: база
+    # сортирует по локали, и обычный индекс для LIKE не годится.
+    __table_args__ = (
+        Index("ix_audit_log_ts", "ts"),
+        Index("ix_audit_log_target", "target", postgresql_ops={"target": "text_pattern_ops"}),
+    )
 
 
 class AppSetting(Base):
