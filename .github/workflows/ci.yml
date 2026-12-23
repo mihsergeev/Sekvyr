@@ -174,7 +174,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "24"
+          node-version: "26"
       - name: Install
         run: npm ci
       - name: Lint
@@ -242,7 +242,7 @@ jobs:
         with:
           image-ref: sekvyr-backend
           severity: HIGH,CRITICAL
-          version: v0.76.1
+          version: v0.77.0
           ignore-unfixed: false
           exit-code: "1"
       - name: Trivy scan (frontend image)
@@ -250,7 +250,7 @@ jobs:
         with:
           image-ref: sekvyr-frontend
           severity: HIGH,CRITICAL
-          version: v0.76.1
+          version: v0.77.0
           ignore-unfixed: false
           exit-code: "1"
       - name: Trivy scan (agent image)
@@ -258,7 +258,7 @@ jobs:
         with:
           image-ref: sekvyr-agent
           severity: HIGH,CRITICAL
-          version: v0.76.1
+          version: v0.77.0
           ignore-unfixed: false
           exit-code: "1"
       # Заголовки безопасности нужны самой странице панели, а не только /api/:
@@ -309,7 +309,7 @@ jobs:
           set -euo pipefail
           docker compose exec -T db postgres --version | grep -Fx 'postgres (PostgreSQL) 18.7'
           docker compose exec -T db gosu --version | grep -E '^1\.20 \(go1\.27\.5 '
-          docker compose exec -T frontend nginx -v 2>&1 | grep -Fx 'nginx version: nginx/1.31.9'
+          docker compose exec -T frontend nginx -v 2>&1 | grep -Fx 'nginx version: nginx/1.31.11'
       - name: Compose network allocation and boot order
         run: |
           python ops/check_compose_networks.py

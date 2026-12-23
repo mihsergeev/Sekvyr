@@ -106,7 +106,7 @@ jobs:
           input: candidate-oci
           scanners: vuln,secret
           severity: HIGH,CRITICAL
-          version: v0.76.1
+          version: v0.77.0
           ignore-unfixed: false
           exit-code: "1"
       - name: Scan the exact offline provision binary

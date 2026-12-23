@@ -39,7 +39,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "24"
+          node-version: "26"
       - name: npm audit
         working-directory: frontend
         run: npm audit --omit=dev --audit-level=high
@@ -73,6 +73,6 @@ jobs:
         with:
           image-ref: ghcr.io/mihsergeev/sekvyr-${{ matrix.image }}:latest
           severity: HIGH,CRITICAL
-          version: v0.76.1
+          version: v0.77.0
           ignore-unfixed: false
           exit-code: "1"

@@ -232,7 +232,7 @@ jobs:
         with:
           image-ref: ${{ steps.agent_amd64.outputs.imageid }}
           severity: HIGH,CRITICAL
-          version: v0.76.1
+          version: v0.77.0
           ignore-unfixed: false
           exit-code: "1"
 
@@ -246,7 +246,7 @@ jobs:
         with:
           image-ref: ${{ steps.agent_arm64.outputs.imageid }}
           severity: HIGH,CRITICAL
-          version: v0.76.1
+          version: v0.77.0
           ignore-unfixed: false
           exit-code: "1"
 
