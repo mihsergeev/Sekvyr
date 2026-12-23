@@ -491,8 +491,11 @@ async def _add_version(
     # понижение автора потом не должно открывать правку его прежним равным.
     author_level = None
     if pending:
-        role = await session.scalar(select(User.role).where(User.username == author))
-        author_level = roles.level(role or "")
+        # Запись целиком, а не столбец: сессия отдает автора таким, каким его
+        # увидел сам запрос. Роль могли сменить, пока он ждал блокировку, и тогда
+        # уровни разойдутся и подтверждение правку не примет.
+        person = await session.scalar(select(User).where(User.username == author))
+        author_level = roles.level(person.role if person else "")
     version = SecretVersion(
         secret_id=secret.id,
         version=version_no,
