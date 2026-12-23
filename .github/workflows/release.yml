@@ -129,6 +129,23 @@ jobs:
             echo "final=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # Опубликованная версия агента неизменяема: кластеры закрепляют её, а
+      # digest'ы аттестованы. Уже опубликованная другим коммитом останавливает
+      # выпуск до сборки. Если тот же коммит успел отправить образы, а упала
+      # аттестация, повтор ничего не собирает и не отправляет, а только
+      # аттестует те же digest'ы.
+      - name: A published agent version is never replaced
+        id: published
+        if: steps.meta.outputs.version == steps.meta.outputs.agent
+        env:
+          OWNER: ${{ steps.meta.outputs.owner }}
+          AGENT_VERSION: ${{ steps.meta.outputs.agent }}
+        run: |
+          set -euo pipefail
+          command -v skopeo >/dev/null || (sudo apt-get update && sudo apt-get install -y skopeo)
+          ops/published_agent.sh "ghcr.io/$OWNER/sekvyr-agent" "$AGENT_VERSION" "$GITHUB_SHA" > published.txt
+          cat published.txt >> "$GITHUB_OUTPUT"
+
       # VERSION и REVISION уходят в метки образа (org.opencontainers.image.*):
       # по ним видно, из какого выпуска и коммита образ. До всех scan gates
       # build только загружает локальные образы; registry push здесь запрещен.
@@ -140,7 +157,7 @@ jobs:
       # apk upgrade, и для arm64 на этом раннере нужен QEMU.
       # Каждая архитектура загружается отдельно и проверяется до любого push.
       - name: Emulate arm64 for the agent runtime layer
-        if: steps.meta.outputs.version == steps.meta.outputs.agent
+        if: steps.published.outputs.published == 'false'
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
         with:
           image: docker.io/tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
@@ -151,7 +168,7 @@ jobs:
 
       - name: Build agent amd64 locally
         id: agent_amd64
-        if: steps.meta.outputs.version == steps.meta.outputs.agent
+        if: steps.published.outputs.published == 'false'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ./agent
@@ -165,7 +182,7 @@ jobs:
 
       - name: Build agent arm64 locally
         id: agent_arm64
-        if: steps.meta.outputs.version == steps.meta.outputs.agent
+        if: steps.published.outputs.published == 'false'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ./agent
@@ -178,7 +195,7 @@ jobs:
           tags: sekvyr-release-agent:arm64
 
       - name: Verify local image identities, platforms and release labels
-        if: steps.meta.outputs.version == steps.meta.outputs.agent
+        if: steps.published.outputs.published == 'false'
         env:
           AGENT_AMD64_ID: ${{ steps.agent_amd64.outputs.imageid }}
           AGENT_ARM64_ID: ${{ steps.agent_arm64.outputs.imageid }}
@@ -202,7 +219,7 @@ jobs:
       # В образе тот же подписанный агент, что раздает панель: хеш бинаря
       # каждой архитектуры сверяется с agent/manifest.json до публикации.
       - name: Image binaries match the signed agent manifest
-        if: steps.meta.outputs.version == steps.meta.outputs.agent
+        if: steps.published.outputs.published == 'false'
         env:
           AGENT_AMD64_ID: ${{ steps.agent_amd64.outputs.imageid }}
           AGENT_ARM64_ID: ${{ steps.agent_arm64.outputs.imageid }}
@@ -223,7 +240,7 @@ jobs:
       # Scan точных local IDs, без remote fallback и без исключения unfixed.
       # Оба gate завершаются ДО login/первого registry write.
       - name: Scan agent amd64 before publication
-        if: steps.meta.outputs.version == steps.meta.outputs.agent
+        if: steps.published.outputs.published == 'false'
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         env:
           TRIVY_IMAGE_SRC: docker
@@ -237,7 +254,7 @@ jobs:
           exit-code: "1"
 
       - name: Scan agent arm64 before publication
-        if: steps.meta.outputs.version == steps.meta.outputs.agent
+        if: steps.published.outputs.published == 'false'
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         env:
           TRIVY_IMAGE_SRC: docker
@@ -251,7 +268,7 @@ jobs:
           exit-code: "1"
 
       - name: Log in to GHCR after every scan passed
-        if: steps.meta.outputs.version == steps.meta.outputs.agent
+        if: steps.published.outputs.published == 'false'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
@@ -260,7 +277,7 @@ jobs:
 
       - name: Push scanned agent platforms and compose their immutable manifest
         id: push
-        if: steps.meta.outputs.version == steps.meta.outputs.agent
+        if: steps.published.outputs.published == 'false'
         env:
           OWNER: ${{ steps.meta.outputs.owner }}
           AGENT_VERSION: ${{ steps.meta.outputs.agent }}
@@ -324,15 +341,15 @@ jobs:
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         if: steps.meta.outputs.version == steps.meta.outputs.agent
         with:
-          subject-name: ${{ steps.push.outputs.repository }}
-          subject-digest: ${{ steps.push.outputs.index }}
+          subject-name: ${{ steps.push.outputs.repository || steps.published.outputs.repository }}
+          subject-digest: ${{ steps.push.outputs.index || steps.published.outputs.index }}
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         if: steps.meta.outputs.version == steps.meta.outputs.agent
         with:
-          subject-name: ${{ steps.push.outputs.repository }}
-          subject-digest: ${{ steps.push.outputs.amd64 }}
+          subject-name: ${{ steps.push.outputs.repository || steps.published.outputs.repository }}
+          subject-digest: ${{ steps.push.outputs.amd64 || steps.published.outputs.amd64 }}
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         if: steps.meta.outputs.version == steps.meta.outputs.agent
         with:
-          subject-name: ${{ steps.push.outputs.repository }}
-          subject-digest: ${{ steps.push.outputs.arm64 }}
+          subject-name: ${{ steps.push.outputs.repository || steps.published.outputs.repository }}
+          subject-digest: ${{ steps.push.outputs.arm64 || steps.published.outputs.arm64 }}
