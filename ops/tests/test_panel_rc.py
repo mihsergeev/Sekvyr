@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import re
 import tarfile
 from tempfile import TemporaryDirectory
 import unittest
@@ -17,6 +18,7 @@ from ops import panel_rc as oci, panel_rc_release as release
 VERSION = "1.2.3-rc.4"
 REVISION = "a" * 40
 BRANCH = f"rc/panel-v{VERSION}"
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def sha256(data):
@@ -100,9 +102,35 @@ class NativeArchiveTest(unittest.TestCase):
 
     def test_rejects_a_valid_image_in_the_other_component_slot(self):
         self.read(expected_component="frontend", component="frontend")
+        self.read(expected_component="caddy", component="caddy")
         for expected, actual in (("backend", "frontend"), ("frontend", "backend")):
             with self.subTest(expected=expected), self.assertRaisesRegex(ValueError, "wrong image component"):
                 self.read(expected_component=expected, component=actual)
+
+
+class WorkflowTest(unittest.TestCase):
+    def test_every_released_image_is_built_scanned_and_attested(self):
+        workflow = (ROOT / ".github/workflows/panel-rc.yml").read_text(encoding="utf-8")
+        built = re.findall(r"- component: (\w+)\n\s+architecture: (\w+)\n(?:\s+(?:runner|context): .*\n)+"
+                           r"\s+dockerfile: (\S+)", workflow)
+        platforms = {**oci.PLATFORMS, **release.OPERATOR_PLATFORMS}
+        self.assertEqual({(c, a) for c, a, _ in built}, {(c, a) for c, arches in platforms.items() for a in arches})
+        for component, _, dockerfile in built:
+            self.assertIn(f"subject-digest: ${{{{ steps.stage.outputs.{component}_digest }}}}", workflow)
+            title = f'org.opencontainers.image.title="Sekvyr {component}"'
+            self.assertIn(title, (ROOT / dockerfile).read_text(encoding="utf-8"))
+            self.assertIn(f"{component}", re.search(r"image: \[(.*)\]", (
+                ROOT / ".github/workflows/audit.yml").read_text(encoding="utf-8"))[1].split(", "))
+
+    def test_caddy_build_is_fixed_by_go_sum(self):
+        module = (ROOT / "ops/caddy/go.mod").read_text(encoding="utf-8")
+        self.assertRegex(module, r"github\.com/caddyserver/caddy/v2 v2\.\d+\.\d+\n")
+        self.assertNotIn("replace", module)
+        # The version without a fix for CVE-2026-116587 must not come back.
+        self.assertNotIn("go-jose/go-jose/v3", module)
+        sums = (ROOT / "ops/caddy/go.sum").read_text(encoding="utf-8").splitlines()
+        for name, version in re.findall(r"^\t(?:require )?(\S+) (v\S+)", module, re.M):
+            self.assertTrue(any(line.startswith(f"{name} {version} h1:") for line in sums), name)
 
 
 class ReleaseInputsTest(unittest.TestCase):

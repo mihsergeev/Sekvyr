@@ -1,13 +1,13 @@
 # Publishing a reviewed panel release
 
 Release candidates (`X.Y.Z-rc.N`) and stable releases (`X.Y.Z`) take the same
-path. Use the signed backend, frontend and PostgreSQL image digests from the
+path. Use the signed backend, frontend, PostgreSQL and caddy image digests from the
 immutable GitHub release. Only a release candidate is a GitHub prerelease.
 
 ## Prepare and review
 
 1. Push the exact release commit to `rc/panel-v<version>`. Wait for CI and the
-   backend, frontend, PostgreSQL and operator native builds and scans to pass. Record the
+   backend, frontend, PostgreSQL, caddy and operator native builds and scans to pass. Record the
    candidate run ID and attempt. If a rebuild is needed, rerun **all** candidate
    jobs so their artifacts belong to one attempt.
 2. Tag that commit as `v<version>`. Run **Build and promote reviewed releases**
@@ -44,6 +44,9 @@ promoted digests. Nothing is rebuilt, and a published version tag never moves:
 a retry only confirms it. Release candidates get no tags and are installed by
 digest. The **Release** workflow on a `v<version>` tag only checks the tag and
 publishes the Kubernetes agent image when the agent has the same new version.
+It refuses an agent version that another commit has already published. If the
+images were pushed and only the attestation failed, run the failed job again: it
+attests the published digests and pushes nothing.
 
 After a successful promotion, compare the release ID and manifest hash in the
 workflow summary with the approved draft. Check the draft still has the exact
@@ -67,16 +70,20 @@ gh attestation verify release-manifest.json --repo "$repo" \
   --bundle release-manifest.sigstore.json --signer-workflow "$workflow" \
   --signer-digest "$revision" --source-digest "$revision" \
   --source-ref "refs/tags/$tag" --deny-self-hosted-runners
-for component in backend frontend postgres; do
+for component in backend frontend postgres caddy; do
   ref=$(jq -er --arg component "$component" '.images[$component]' release-manifest.json)
   gh attestation verify "oci://$ref" --repo "$repo" --signer-workflow "$workflow" \
     --signer-digest "$revision" --source-digest "$revision" \
     --source-ref "refs/tags/$tag" --deny-self-hosted-runners
 done
-jq '{services: (.images | map_values({image: .}) |
+jq '{services: (.images | del(.caddy) | map_values({image: .}) |
   with_entries(if .key == "postgres" then .key = "db" else . end))}' \
   release-manifest.json > compose.panel-rc.json
 ```
+
+caddy is left out of the override on purpose: it runs from its own
+`/srv/caddy/compose.yml`, not as a service of the panel. Put its reference from
+the manifest there, see [Upgrading caddy](install.md#upgrading-caddy).
 
 Append `compose.panel-rc.json` after `compose.ghcr.yml` and the installation's
 other overlays in `COMPOSE_FILE`. Use the released database image without

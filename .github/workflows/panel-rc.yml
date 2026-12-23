@@ -56,6 +56,16 @@ jobs:
             runner: ubuntu-24.04-arm
             context: ops/postgres
             dockerfile: ops/postgres/Dockerfile
+          - component: caddy
+            architecture: amd64
+            runner: ubuntu-latest
+            context: ops/caddy
+            dockerfile: ops/caddy/Dockerfile
+          - component: caddy
+            architecture: arm64
+            runner: ubuntu-24.04-arm
+            context: ops/caddy
+            dockerfile: ops/caddy/Dockerfile
           - component: operator
             architecture: amd64
             runner: ubuntu-latest
@@ -247,6 +257,11 @@ jobs:
         with:
           subject-name: ${{ steps.stage.outputs.postgres }}
           subject-digest: ${{ steps.stage.outputs.postgres_digest }}
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          subject-name: ${{ steps.stage.outputs.caddy }}
+          subject-digest: ${{ steps.stage.outputs.caddy_digest }}
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         if: startsWith(github.ref, 'refs/tags/sekvyr-operator-v')
         with:

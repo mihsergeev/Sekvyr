@@ -916,9 +916,10 @@ def check_base_images() -> None:
     дал бы 500 вместо агента. Обновляет digest'ы Dependabot, отдельным PR,
     который проходит CI.
     """
-    for path in ("backend/Dockerfile", "frontend/Dockerfile", "agent/Dockerfile"):
+    for path in ("backend/Dockerfile", "frontend/Dockerfile", "agent/Dockerfile", "operator/Dockerfile",
+                 "ops/postgres/Dockerfile", "ops/caddy/Dockerfile"):
         for image in re.findall(r"^FROM\s+(?:--platform=\S+\s+)?(\S+)", read(path), re.M):
-            if not re.fullmatch(r"[\w./-]+:[\w.-]+@sha256:[0-9a-f]{64}", image):
+            if image != "scratch" and not re.fullmatch(r"[\w./-]+:[\w.-]+@sha256:[0-9a-f]{64}", image):
                 fail("образы", f"{path}: базовый образ не закреплен digest'ом: {image}")
 
 

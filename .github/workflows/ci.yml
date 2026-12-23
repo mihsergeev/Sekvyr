@@ -201,9 +201,10 @@ jobs:
           docker build -f backend/Dockerfile -t sekvyr-backend .
           docker build -t sekvyr-frontend frontend
           docker build -t sekvyr-agent agent
+          docker build -t sekvyr-caddy ops/caddy
       # Код панели принадлежит root, лежит в образе одной копией и процессу
       # панели только на чтение; pip и его кэша в образе нет. Метки у всех
-      # трех образов свои, а не унаследованные от базового.
+      # образов свои, а не унаследованные от базового.
       - name: Image contents and labels
         run: |
           docker run --rm --entrypoint sh sekvyr-backend -c '
@@ -217,7 +218,7 @@ jobs:
             test ! -e /root/.cache
             ! python -m pip --version 2>/dev/null || exit 1
           ' || { echo "backend image: code ownership, a second copy of app or pip"; exit 1; }
-          for image in sekvyr-backend sekvyr-frontend sekvyr-agent; do
+          for image in sekvyr-backend sekvyr-frontend sekvyr-agent sekvyr-caddy; do
             labels=$(docker image inspect -f '{{json .Config.Labels}}' "$image")
             echo "$image: $labels"
             for key in title description source version licenses; do
@@ -257,6 +258,14 @@ jobs:
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: sekvyr-agent
+          severity: HIGH,CRITICAL
+          version: v0.77.0
+          ignore-unfixed: false
+          exit-code: "1"
+      - name: Trivy scan (caddy image)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: sekvyr-caddy
           severity: HIGH,CRITICAL
           version: v0.77.0
           ignore-unfixed: false

@@ -37,14 +37,26 @@ updates:
     schedule:
       interval: weekly
 
+  # Caddy и caddy-docker-proxy. Группой: их модули связаны, а подъем одного
+  # smallstep без остальных не собирается.
+  - package-ecosystem: gomod
+    directory: /ops/caddy
+    schedule:
+      interval: weekly
+    groups:
+      caddy:
+        patterns: ["*"]
+
   # Версии Docker-образов обновляются общей группой для всех каталогов.
-  # golang в backend, agent и operator должен меняться согласованно.
+  # golang во всех Dockerfile должен меняться согласованно.
   - package-ecosystem: docker
     directories:
       - /backend
       - /frontend
       - /agent
       - /operator
+      - /ops/postgres
+      - /ops/caddy
     schedule:
       interval: weekly
     groups:
@@ -54,6 +66,9 @@ updates:
       - dependency-name: python
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
       - dependency-name: node
+        update-types: ["version-update:semver-major"]
+      # Новый major PostgreSQL не читает каталог данных прежнего.
+      - dependency-name: postgres
         update-types: ["version-update:semver-major"]
       - dependency-name: golang
         update-types: ["version-update:semver-major", "version-update:semver-minor"]

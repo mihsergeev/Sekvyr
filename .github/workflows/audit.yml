@@ -48,6 +48,10 @@ jobs:
   # govulncheck смотрит, вызывается ли уязвимое место на деле.
   go:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        module: [agent, operator, ops/caddy]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -56,17 +60,17 @@ jobs:
         with:
           go-version: "1.27.5"
       - name: govulncheck
-        working-directory: agent
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
+        working-directory: ${{ matrix.module }}
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
-  # Образы, которые ставят люди: :latest из GHCR, тот же адрес, что в
-  # compose.ghcr.yml.
+  # Образы, которые ставят люди: :latest из GHCR, те же адреса, что в
+  # compose.ghcr.yml, quickstart (caddy) и docs (postgres, оператор).
   images:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        image: [backend, frontend, agent]
+        image: [backend, frontend, postgres, caddy, agent, operator]
     steps:
       - name: Trivy
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
