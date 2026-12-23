@@ -14,7 +14,8 @@ curl -fsSL https://raw.githubusercontent.com/mihsergeev/Sekvyr/main/ops/quicksta
 Скрипт ставит Docker, если его нет, поднимает `caddy-docker-proxy` для
 сертификатов, клонирует репозиторий в `/opt/sekvyr`, генерирует секреты,
 поднимает панель из выпущенных образов, заводит ночные шифрованные бэкапы со
-сторожем и печатает адрес, логин и пароль. С `--build` образы собираются из
+сторожем и печатает адрес, логин и пароль. Ставится последний выпуск, образы
+которого опубликованы. С `--build` образы собираются из
 исходников: несколько минут и около 2 ГБ памяти. Выпущенные образы панели
 собраны под amd64, поэтому на других архитектурах (и на arm64) скрипт сам
 собирает их из исходников.
@@ -22,6 +23,11 @@ curl -fsSL https://raw.githubusercontent.com/mihsergeev/Sekvyr/main/ops/quicksta
 Что нужно: сервер на Linux со свободными портами 80 и 443 и root. Docker
 ставится через `get.docker.com`, git, если его нет, через `apt-get`; на других
 системах поставьте git заранее.
+
+Если на сервере уже работает `caddy-docker-proxy`, он используется как есть.
+Если порты заняты чем-то другим или в `/srv/caddy` лежит ваш собственный
+compose-файл, скрипт останавливается, ничего не изменив: тогда ставьте панель
+[за своим HTTPS-прокси](#за-своим-https-прокси).
 
 Без `--domain` берется `<публичный-IP>.sslip.io`: этот DNS отвечает адресом,
 записанным в самом имени, поэтому Let's Encrypt выдает для него обычный
@@ -35,8 +41,11 @@ curl -fsSL https://raw.githubusercontent.com/mihsergeev/Sekvyr/main/ops/quicksta
 
 Повторный запуск - это обновление. Как и `ops/update.sh`, скрипт сначала
 снимает бэкап работающей панели, и без удачного бэкапа ничего не меняется.
-Потом переводит код на последний выпуск (при сборке из исходников - на
-последний `main`), а бэкенд при старте применяет миграции. Готовый `.env`
+Потом скачивает образы последнего выпуска и, только когда они уже здесь,
+переводит на него код (при сборке из исходников - на последний `main`), а
+бэкенд при старте применяет миграции. Если образы еще не опубликованы, панель
+остается на своем выпуске. В конце скрипт проверяет, что панель отвечает той
+версией, которую он поставил. Готовый `.env`
 скрипт не переписывает, кроме строк `COMPOSE_FILE` и `SEKVYR_IMAGE_TAG`; свои
 оверлеи в `COMPOSE_FILE` остаются в конце списка. Пароли повторный запуск не
 печатает и берет из `.env` домен и белый список, даже если в командной строке
@@ -56,6 +65,11 @@ curl -fsSL https://raw.githubusercontent.com/mihsergeev/Sekvyr/main/ops/quicksta
 | `backend` | внутренняя сеть | API панели и машинный контур |
 | `frontend` | за caddy | статика и заголовки безопасности |
 | `caddy` | 80/443 | TLS, разделение контуров, белый список |
+
+caddy ходит к панели по отдельной сети `sekvyr-edge`. Сеть `caddy` нужна другим
+сайтам за этим же caddy: их контейнеры панель не видят. Так выходит, когда caddy
+поднимает сам quickstart; для установки до 1.2.5 или со своим caddy смотрите
+[панель в отдельной сети](#панель-в-отдельной-сети).
 
 Данные лежат в `<установка>/data`, корневой ключ, если он хранится на сервере, в
 `<установка>/secret`. Каталоги разные намеренно: бэкап базы не должен увозить
@@ -119,26 +133,31 @@ curl -fsSL https://raw.githubusercontent.com/mihsergeev/Sekvyr/main/ops/quicksta
 # сеть, за которой следит caddy, с IPv6 (см. выше);
 # Docker до 27 нужна еще подсеть: --subnet fd00:cad::/64
 docker network create --ipv6 caddy
+# и сеть, где caddy встречается с панелью
+docker network create --internal sekvyr-edge
 
-# сам caddy-docker-proxy, если на сервере его еще нет
+# сам caddy (caddy-docker-proxy), если на сервере его еще нет;
+# метка - выпуск панели
 mkdir -p /srv/caddy && cd /srv/caddy
 cat > compose.yml <<'YML'
 services:
   caddy:
-    image: lucaslorentz/caddy-docker-proxy:2.13-alpine@sha256:3e6cf4a6382da0cd14108a69929d7f8cc59e9a59cae4c9795071fa392ffa8036
+    image: ghcr.io/mihsergeev/sekvyr-caddy:1.2.5
     restart: unless-stopped
     logging:
       driver: json-file
       options: {max-size: "10m", max-file: "3"}
     ports: ["80:80", "443:443"]
     environment:
-      CADDY_INGRESS_NETWORKS: caddy
+      CADDY_INGRESS_NETWORKS: caddy,sekvyr-edge
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - ./data:/data
-    networks: [caddy]
+    networks: [caddy, sekvyr-edge]
 networks:
   caddy:
+    external: true
+  sekvyr-edge:
     external: true
 YML
 docker compose up -d
@@ -165,6 +184,7 @@ docker compose up -d
 | `SEKVYR_PANEL_URL` | тот же домен с `https://`: из него строятся команды установки и ссылки в оповещениях |
 | `SEKVYR_ALLOW_IPS` | адреса, которым открыта админка |
 | `SEKVYR_TRUSTED_PROXY_HOPS` | `2`: caddy и nginx фронтенда |
+| `SEKVYR_CADDY_NETWORK` | `sekvyr-edge` или `caddy`, если ваш caddy состоит только в этой сети |
 | `COMPOSE_FILE` | `compose.yml:compose.ghcr.yml:compose.caddy.yml` |
 | `SEKVYR_IMAGE_TAG` | выпуск, на который переключились, без `v` (его покажет `git describe --tags`) |
 
@@ -245,7 +265,10 @@ sudo ops/update.sh v1.2.0     # до метки
 На выпущенных образах панель переходит от выпуска к выпуску: код рядом и образы
 должны быть одной версии, и `ops/update.sh` держит `SEKVYR_IMAGE_TAG` в ногу с
 меткой, на которую переключился. Образы нового выпуска скачиваются еще до
-бэкапа. Если они не скачались (нет доступа к ghcr.io, или метка выпуска уже
+бэкапа. Если бэкап снят, но не доехал до другой машины
+(`SEKVYR_BACKUP_OFFSITE`), обновление не останавливается, скрипт только
+предупреждает. Если новая версия не поднялась, скрипт печатает путь назад:
+прежний коммит, метку образов и бэкап, который надо вернуть. Если образы не скачались (нет доступа к ghcr.io, или метка выпуска уже
 есть, а образы еще не опубликованы: они появляются только после promote
 проверенного выпуска, см. [panel-rc.md](panel-rc.md)), скрипт останавливается,
 и не меняется ничего.
@@ -254,11 +277,50 @@ sudo ops/update.sh v1.2.0     # до метки
 плавающей метки `postgres:18-alpine` в `compose.yml`: она остается на образе,
 который уже скачан, пока вы его не обновите, а новый образ базы - отдельное
 решение. Свежие исправления этой метки приезжают командами
-`docker compose pull db` и `docker compose up -d`, после бэкапа. caddy живет в
-своем `/srv/caddy/compose.yml`, и quickstart закрепляет его по digest
-(`2.13-alpine@sha256:...`): `docker compose pull` там ничего нового не принесет.
-Чтобы перевести caddy на новую сборку, замените digest в этом файле, проверив
-его, и выполните `docker compose up -d` в `/srv/caddy`.
+`docker compose pull db` и `docker compose up -d`, после бэкапа. caddy - тоже
+отдельное решение, о нем ниже.
+
+### Обновление caddy
+
+caddy живет в своем `/srv/caddy/compose.yml`, закреплен по digest, и работающий
+caddy ни один скрипт не меняет: от него могут зависеть другие сайты. С 1.2.5 у
+каждого выпуска есть своя сборка, `ghcr.io/mihsergeev/sekvyr-caddy`, с меткой
+панели: тот же caddy-docker-proxy со свежими Caddy, Go и библиотеками. На
+установках до 1.2.5 работает исходный
+`lucaslorentz/caddy-docker-proxy:2.13-alpine`, в котором есть известные
+уязвимости. Перейдите на выпущенную сборку один раз, а потом повторяйте с каждой
+новой меткой:
+
+```sh
+cd /srv/caddy
+cp compose.yml compose.yml.before
+image=ghcr.io/mihsergeev/sekvyr-caddy:1.2.5        # версия вашей панели
+docker pull "$image"
+digest=$(docker image inspect --format '{{index .RepoDigests 0}}' "$image" | cut -d@ -f2)
+sed -i -E "s#^( *image: ).*(caddy-docker-proxy|sekvyr-caddy).*#\1$image@$digest#" compose.yml
+docker compose up -d
+```
+
+Сертификаты в `./data` остаются на месте, сайты недоступны несколько секунд.
+Новый Caddy ограничивает заголовки запроса 16 КиБ и закрывает соединение,
+простоявшее минуту без движения: это важно для других сайтов за ним. Вернуться
+назад: `cp compose.yml.before compose.yml && docker compose up -d`.
+
+### Панель в отдельной сети
+
+Когда панель стоит в общей сети `caddy`, любой контейнер этой сети достает до
+нее мимо caddy: мимо белого списка и с любым адресом клиента в
+`X-Forwarded-For`, так что лимит входа его не держит. Если за тем же caddy
+работают другие сайты, дайте панели отдельную сеть:
+
+1. `docker network create --internal sekvyr-edge`
+2. В `/srv/caddy/compose.yml` задайте `CADDY_INGRESS_NETWORKS: caddy,sekvyr-edge`
+   и `networks: [caddy, sekvyr-edge]`, а в раздел `networks:` внизу добавьте
+   `sekvyr-edge: {external: true}`. Выполните там `docker compose up -d`.
+3. В `.env` панели задайте `SEKVYR_CADDY_NETWORK=sekvyr-edge` и выполните
+   `docker compose up -d frontend`.
+
+Вернуться назад: `SEKVYR_CADDY_NETWORK=caddy` и последняя команда еще раз.
 
 ## Обслуживание
 

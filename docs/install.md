@@ -11,10 +11,11 @@ curl -fsSL https://raw.githubusercontent.com/mihsergeev/Sekvyr/main/ops/quicksta
   | sudo sh -s -- --domain sekvyr.example.com --allow-ips "203.0.113.10" --timezone Europe/Berlin
 ```
 
-The script installs Docker if it is missing, brings up `caddy-docker-proxy` for
-certificates, clones the repository into `/opt/sekvyr`, generates the secrets,
-starts the panel from the released images, sets up nightly encrypted backups
-with a watchdog, and prints the address, the login and the password. With
+The script installs Docker if it is missing, clones the repository into
+`/opt/sekvyr`, brings up caddy (`caddy-docker-proxy`) for certificates, generates
+the secrets, starts the panel from the released images, sets up nightly
+encrypted backups with a watchdog, and prints the address, the login and the
+password. It installs the latest release whose images are published. With
 `--build` it builds the images from source instead: a few minutes and about
 2 GB of RAM. The released panel images are for amd64, so on other
 architectures (arm64 included) the script builds from source by itself.
@@ -22,6 +23,11 @@ architectures (arm64 included) the script builds from source by itself.
 What it needs: a Linux server with ports 80 and 443 free, and root. Docker is
 installed with `get.docker.com`, git with `apt-get` if it is missing; on other
 systems install git yourself first.
+
+A `caddy-docker-proxy` that already runs on the server is used as it is. If the
+ports are held by anything else, or `/srv/caddy` holds a compose file of your
+own, the script stops before changing anything: put the panel
+[behind your own HTTPS proxy](#behind-your-own-https-proxy) then.
 
 Without `--domain` it uses `<public-IP>.sslip.io`, a DNS service that answers
 with the address written in the name itself, so Let's Encrypt issues an ordinary
@@ -35,9 +41,11 @@ in.
 
 Running it again is an update. Like `ops/update.sh`, the script first takes a
 backup of the running panel, and without a successful backup nothing is
-changed. Then it moves the code to the latest release (or to the latest `main`
-when building from source), and the backend applies the migrations when it
-starts. An existing `.env` is not rewritten except the `COMPOSE_FILE` and
+changed. Then it pulls the images of the latest release, and only when they are
+here moves the code to it (or to the latest `main` when building from source),
+and the backend applies the migrations when it starts. If the images are not
+published yet, the panel stays on its release. At the end the script checks that
+the panel answers with the version it installed. An existing `.env` is not rewritten except the `COMPOSE_FILE` and
 `SEKVYR_IMAGE_TAG` lines; overlays of your own in `COMPOSE_FILE` stay at the end
 of the list. A rerun does not print the passwords and takes the domain and the
 allow-list from `.env` even if the command line says otherwise, and it says so.
@@ -58,6 +66,12 @@ under the same compose project name.
 | `backend` | internal network | the panel API and the machine API |
 | `frontend` | behind caddy | static files and security headers |
 | `caddy` | 80/443 | TLS, the split between the two APIs, the allow-list |
+
+caddy reaches the panel over a network of their own, `sekvyr-edge`. The `caddy`
+network is for other sites behind the same caddy: their containers do not see the
+panel. This holds when quickstart brings caddy up itself; for an installation
+from before 1.2.5, or with a caddy of your own, see
+[the panel in a network of its own](#the-panel-in-a-network-of-its-own).
 
 Data lives in `<install>/data`, the root key, if you keep it on the server, in
 `<install>/secret`. Two separate directories on purpose: a database backup must
@@ -120,26 +134,31 @@ about 2 GB of RAM; the released images do not need it.
 # the network caddy watches, with IPv6 (see above);
 # Docker before 27 also needs a subnet: --subnet fd00:cad::/64
 docker network create --ipv6 caddy
+# and the one where caddy meets the panel
+docker network create --internal sekvyr-edge
 
-# caddy-docker-proxy itself, unless one is already running on the server
+# caddy itself (caddy-docker-proxy), unless one is already running on the
+# server; the tag is the panel release
 mkdir -p /srv/caddy && cd /srv/caddy
 cat > compose.yml <<'YML'
 services:
   caddy:
-    image: lucaslorentz/caddy-docker-proxy:2.13-alpine@sha256:3e6cf4a6382da0cd14108a69929d7f8cc59e9a59cae4c9795071fa392ffa8036
+    image: ghcr.io/mihsergeev/sekvyr-caddy:1.2.5
     restart: unless-stopped
     logging:
       driver: json-file
       options: {max-size: "10m", max-file: "3"}
     ports: ["80:80", "443:443"]
     environment:
-      CADDY_INGRESS_NETWORKS: caddy
+      CADDY_INGRESS_NETWORKS: caddy,sekvyr-edge
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - ./data:/data
-    networks: [caddy]
+    networks: [caddy, sekvyr-edge]
 networks:
   caddy:
+    external: true
+  sekvyr-edge:
     external: true
 YML
 docker compose up -d
@@ -166,6 +185,7 @@ What to set in `.env`:
 | `SEKVYR_PANEL_URL` | the same domain with `https://`: install commands and alert links are built from it |
 | `SEKVYR_ALLOW_IPS` | addresses allowed into the admin UI |
 | `SEKVYR_TRUSTED_PROXY_HOPS` | `2`: caddy and the frontend nginx |
+| `SEKVYR_CADDY_NETWORK` | `sekvyr-edge`, or `caddy` if your caddy is only in that network |
 | `COMPOSE_FILE` | `compose.yml:compose.ghcr.yml:compose.caddy.yml` |
 | `SEKVYR_IMAGE_TAG` | the release you checked out, without the `v` (`git describe --tags` shows it) |
 
@@ -247,7 +267,10 @@ backup fails, the upgrade does not start: migrations are irreversible, and
 With the released images the panel moves from release to release: the code next
 to it and the images must be of one version, and `ops/update.sh` keeps
 `SEKVYR_IMAGE_TAG` in step with the checked-out tag. The images of the new
-release are pulled before the backup. If they cannot be pulled (no access to
+release are pulled before the backup. A backup that was taken but did not reach
+the other machine (`SEKVYR_BACKUP_OFFSITE`) does not stop the upgrade, the
+script only warns. If the new version does not start, the script prints the way
+back: the previous commit, the image tag and the backup to restore. If the images cannot be pulled (no access to
 ghcr.io, or the release is tagged but its images are not published yet: they
 appear only after the reviewed release is promoted, see
 [panel-rc.md](panel-rc.md)), the script stops and nothing changes.
@@ -257,10 +280,48 @@ comes from the floating `postgres:18-alpine` tag in `compose.yml`: it stays on
 the image already on disk until you pull it, and a new database image is a
 separate decision. Fresh patches of that tag arrive with
 `docker compose pull db` and `docker compose up -d`, after a backup. caddy
-lives in its own `/srv/caddy/compose.yml`, and quickstart pins it by digest
-(`2.13-alpine@sha256:...`): `docker compose pull` there brings nothing new.
-To move caddy to a newer build, replace the digest in that file after checking
-it, then run `docker compose up -d` in `/srv/caddy`.
+is a separate decision too, see below.
+
+### Upgrading caddy
+
+caddy lives in its own `/srv/caddy/compose.yml`, pinned by digest, and no script
+changes a caddy that is already running: other sites may depend on it. Since
+1.2.5 every release has its own build, `ghcr.io/mihsergeev/sekvyr-caddy`, with
+the tag of the panel: the same caddy-docker-proxy with current Caddy, Go and
+libraries. An installation from before 1.2.5 runs the upstream
+`lucaslorentz/caddy-docker-proxy:2.13-alpine`, which has known vulnerabilities.
+Move to the released build once, and later repeat it with each new tag:
+
+```sh
+cd /srv/caddy
+cp compose.yml compose.yml.before
+image=ghcr.io/mihsergeev/sekvyr-caddy:1.2.5        # the version of your panel
+docker pull "$image"
+digest=$(docker image inspect --format '{{index .RepoDigests 0}}' "$image" | cut -d@ -f2)
+sed -i -E "s#^( *image: ).*(caddy-docker-proxy|sekvyr-caddy).*#\1$image@$digest#" compose.yml
+docker compose up -d
+```
+
+The certificates in `./data` stay in place, the sites are unavailable for a few
+seconds. New Caddy limits request headers to 16 KiB and closes a connection that
+has been stalled for a minute, which matters for other sites behind it. To go
+back: `cp compose.yml.before compose.yml && docker compose up -d`.
+
+### The panel in a network of its own
+
+With the panel in the shared `caddy` network, every container of that network
+reaches it past caddy: past the allow-list, and with any client address in
+`X-Forwarded-For`, so the sign-in limiter does not hold it. If other sites run
+behind the same caddy, give the panel a network of its own:
+
+1. `docker network create --internal sekvyr-edge`
+2. In `/srv/caddy/compose.yml` set `CADDY_INGRESS_NETWORKS: caddy,sekvyr-edge`
+   and `networks: [caddy, sekvyr-edge]`, and add `sekvyr-edge: {external: true}`
+   to the `networks:` section at the bottom. Run `docker compose up -d` there.
+3. Set `SEKVYR_CADDY_NETWORK=sekvyr-edge` in the `.env` of the panel and run
+   `docker compose up -d frontend`.
+
+To go back, set `SEKVYR_CADDY_NETWORK=caddy` and run the last command again.
 
 ## Maintenance scripts
 

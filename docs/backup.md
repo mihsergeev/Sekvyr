@@ -47,7 +47,10 @@ Keep `backup.pass` as a regular file with mode `0600`.
 
 If a backup is already running (the nightly one and a manual run at once), the
 second run exits with code 75 and does nothing. `ops/update.sh` waits for the
-running one to finish and then takes its own.
+running one to finish and then takes its own. Code 74 means that the backup was
+taken and is here, but its offsite copy did not go out: the panel and the alert
+report it, and `ops/update.sh` warns and continues. Any other code but 0 means
+there is no new backup.
 
 Settings are lines in the panel's `.env`, or environment variables:
 
@@ -83,7 +86,7 @@ sent again on the next run.
 The copy goes over SSH as root, because the schedule runs the script as root.
 Root needs a key the target accepts and the target's host key in its
 `known_hosts`; without them the copy fails at night with "Host key verification
-failed" or "Permission denied", and the panel reports the backup as failed:
+failed" or "Permission denied", and the panel reports it with that reason:
 
 ```sh
 sudo ssh-keygen -t ed25519 -N "" -f /root/.ssh/id_ed25519   # if root has no key yet
@@ -112,7 +115,9 @@ sudo ops/restore.sh backups/sekvyr-20260908-031700.sql.sealed
 The script asks for the database name as confirmation and checks that the SQL
 dump has the `pg_dump` completion footer before taking a safety dump, stopping
 the backend, loading the dump and bringing the panel back.
-The load runs in one transaction: if it fails, the database stays as it was. The
+The load runs in one transaction: if it fails, the database stays as it was. A
+restore interrupted by Ctrl-C or a dropped SSH session starts the backend again
+and removes its temporary files, the unsealed dump among them. The
 safety dump is sealed with the backup password, like the nightly ones, and the
 last five are kept. It goes back with the same command:
 `sudo ops/restore.sh backups/before-restore-<time>.sql.sealed`.

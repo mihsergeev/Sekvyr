@@ -166,7 +166,7 @@ explicit opt-in. Production HA or WORM is not provided by default.
   log could be trimmed together with the database. Secret values never enter
   the log.
 - **The panel does not run as root.** The backend container starts as root only
-  to fix the owner of the data volume and drops to uid 10001 through gosu right
+  to fix the owner of the data volume and drops to uid 10001 through su-exec right
   away; the frontend is unprivileged nginx on port 8080. The panel containers
   (database, backend, frontend) have `no-new-privileges`. caddy-docker-proxy,
   which quickstart starts, is a separate container: it runs as root with the

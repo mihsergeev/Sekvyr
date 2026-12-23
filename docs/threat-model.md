@@ -38,6 +38,23 @@ and goes into the alerts.
 but servers stop receiving updates - which is survivable because the agent keeps
 the last value locally.
 
+## From a neighbouring container
+
+**What stops them.** quickstart gives caddy and the panel a network of their own
+(`sekvyr-edge`), so a container of another site behind the same caddy does not
+reach the panel past it. The database is in one more network, without a way
+out, and only the backend is in it with the database.
+
+**What remains.** An installation from before 1.2.5, or one that joined a caddy
+already running on the server, keeps the panel in the shared `caddy` network:
+updates do not change it, because that would mean changing a caddy other sites
+depend on. There a neighbour reaches the frontend directly, past the allow-list,
+and names any client address in `X-Forwarded-For`: the sign-in limiter then does
+not hold it, and the audit log shows the address it chose. Passwords, second
+factors and rights still apply. [install.md](install.md#the-panel-in-a-network-of-its-own)
+shows how to separate the networks. caddy itself holds the Docker socket, and
+whoever takes it over owns the host.
+
 ## A compromised application server
 
 **What stops them.** A machine identity can only read, and only the environment
@@ -147,6 +164,12 @@ that is exactly when it has to speak. A bot token is the right to write into one
 chat, not a key to the secrets. The watchdog keeps a copy of the channel in
 `data/watchdog.channel`, also with mode 0600, to report a panel whose heartbeat
 is gone.
+
+The heartbeat is written by the panel container, while the backup script and the
+watchdog send from the host as root. So they do not trust an address in it: one
+that does not match `SEKVYR_ALERT_TELEGRAM_API` or `SEKVYR_ALERT_WEBHOOK` in
+`.env` must be HTTPS with public IPs only, and curl connects to exactly the
+addresses that were checked. An internal receiver works only from `.env`.
 
 Webhooks configured through the UI require HTTPS and public IP addresses. The
 panel validates the destination at save time and connects only to an IP it
