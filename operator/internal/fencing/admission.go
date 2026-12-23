@@ -22,7 +22,8 @@ func (s *Service) Admit(ctx context.Context, request *admissionv1.AdmissionReque
 		return deny("RequestInvalid")
 	}
 	response.UID = request.UID
-	if request.Namespace != s.Config.Namespace || request.SubResource != "" || request.Name == "" || request.UID == "" {
+	name, ok := requestName(request)
+	if !ok || request.Namespace != s.Config.Namespace || request.SubResource != "" || request.UID == "" {
 		return deny("ScopeDenied")
 	}
 	version, kind := "v1", "Secret"
@@ -36,7 +37,7 @@ func (s *Service) Admit(ctx context.Context, request *admissionv1.AdmissionReque
 	}
 	configured := false
 	for _, ref := range s.Config.ManagedObjects {
-		if ref.APIVersion == version && ref.Kind == kind && ref.Namespace == request.Namespace && ref.Name == request.Name {
+		if ref.APIVersion == version && ref.Kind == kind && ref.Namespace == request.Namespace && ref.Name == name {
 			configured = true
 		}
 	}
@@ -143,6 +144,26 @@ func (s *Service) Admit(ctx context.Context, request *admissionv1.AdmissionReque
 	response.Allowed = true
 	response.Result = nil
 	return response
+}
+
+// requestName finds the object a request is about. The API server sends one DELETE
+// review per object of a collection and leaves the request name empty; only the old
+// object identifies it. Any other request without a name stays unidentified, and a
+// name that contradicts the object being deleted is refused.
+func requestName(request *admissionv1.AdmissionRequest) (string, bool) {
+	if request.Operation != admissionv1.Delete {
+		return request.Name, request.Name != ""
+	}
+	if len(request.OldObject.Raw) == 0 {
+		return request.Name, request.Name != ""
+	}
+	old, err := decodeObject(request.OldObject.Raw)
+	if err != nil {
+		return "", false
+	}
+	metadata, _ := old["metadata"].(map[string]any)
+	name := text(metadata, "name")
+	return name, name != "" && (request.Name == "" || request.Name == name)
 }
 
 func decodeObject(raw []byte) (map[string]any, error) {

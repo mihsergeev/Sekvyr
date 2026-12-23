@@ -1,6 +1,7 @@
 package fencing
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
@@ -9,6 +10,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/mihsergeev/Sekvyr/operator/internal/e2e2"
 	"github.com/mihsergeev/Sekvyr/operator/internal/journal"
@@ -221,13 +223,78 @@ func validRequestQuery(r *http.Request) bool {
 	return err == nil && seconds >= 1 && seconds <= 30 && value == strconv.Itoa(seconds)+"s"
 }
 
+const bodyTimeout = 5 * time.Second
+
+// readBody allows a short time for the whole body. The deadline is lifted after a
+// complete body, because the server watches the connection during the handler. After
+// a failure it stays, so the server does not wait for the rest of the body either.
 func readBody(w http.ResponseWriter, r *http.Request, max int) ([]byte, error) {
-	r.Body = http.MaxBytesReader(w, r.Body, int64(max))
-	raw, err := io.ReadAll(r.Body)
+	connection := http.NewResponseController(w)
+	limited := connection.SetReadDeadline(time.Now().Add(bodyTimeout)) == nil
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, int64(max)))
 	if err != nil {
 		return nil, fail("RequestInvalid")
 	}
+	if limited {
+		_ = connection.SetReadDeadline(time.Time{})
+	}
 	return raw, nil
+}
+
+const (
+	workSlots   = 8
+	intakeSlots = 32
+)
+
+// Handler bounds the journal replays of the service. A request takes a work slot
+// only when its body is complete. Unfinished bodies are bounded separately, so a
+// slow client cannot hold the slots of admission, readiness or the grant API.
+func Handler(service http.Handler) http.Handler {
+	work, intake := make(chan struct{}, workSlots), make(chan struct{}, intakeSlots)
+	enter := func(w http.ResponseWriter, slots chan struct{}) bool {
+		select {
+		case slots <- struct{}{}:
+			return true
+		default:
+			httpError(w, http.StatusServiceUnavailable, "FencerBusy")
+			return false
+		}
+	}
+	receive := func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodPost {
+			return true
+		}
+		maximum := 4096
+		// A refusal must not wait for the rest of a body it never reads.
+		w.Header().Set("Connection", "close")
+		if r.URL.Path == "/admit" {
+			maximum = maxAdmissionBytes
+		} else if len(r.Header.Values("Authorization")) != 1 {
+			httpError(w, http.StatusUnauthorized, "AuthenticationDenied")
+			return false
+		}
+		if !enter(w, intake) {
+			return false
+		}
+		defer func() { <-intake }()
+		raw, err := readBody(w, r, maximum)
+		if err != nil {
+			httpError(w, http.StatusBadRequest, "RequestInvalid")
+			return false
+		}
+		w.Header().Del("Connection")
+		r.Body = io.NopCloser(bytes.NewReader(raw))
+		return true
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/healthz" {
+			if !receive(w, r) || !enter(w, work) {
+				return
+			}
+			defer func() { <-work }()
+		}
+		service.ServeHTTP(w, r)
+	})
 }
 func writeJSON(w http.ResponseWriter, value any) {
 	raw, err := json.Marshal(value)

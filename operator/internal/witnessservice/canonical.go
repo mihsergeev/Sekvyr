@@ -174,6 +174,37 @@ func (s *CanonicalService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	log := parts[3]
 	operation := parts[4]
+	if _, known := s.Ledger.Registrations[log]; !known {
+		w.Header().Set("Connection", "close")
+		canonicalFailure(w, journal.Failure("LogUnknown"))
+		return
+	}
+	// A slot bounds journal replays, not clients. It is taken only for a complete
+	// challenge or an authenticated client, so idle connections cannot hold it.
+	head := parts[1] == "v1" && r.Method == http.MethodPost && len(parts) == 5 && operation == "head-challenge"
+	var request HeadRequest
+	var principal journal.GatewayClient
+	if head {
+		raw, err := readBody(w, r, 2048)
+		if err == nil {
+			request, err = decodeHead(raw)
+		}
+		if err != nil {
+			canonicalFailure(w, journal.Failure("RequestInvalid"))
+			return
+		}
+	} else {
+		ok := false
+		if parts[1] == "v2" && r.TLS != nil && len(r.TLS.VerifiedChains) != 0 && len(r.TLS.PeerCertificates) != 0 {
+			principal, ok = s.clients[r.TLS.PeerCertificates[0].Subject.CommonName]
+		}
+		if !ok || !includesLog(principal.Logs, log) {
+			// A refusal must not wait for the rest of a body it never reads.
+			w.Header().Set("Connection", "close")
+			canonicalFailure(w, journal.Failure("AuthenticationDenied"))
+			return
+		}
+	}
 	select {
 	case s.slots <- struct{}{}:
 		defer func() { <-s.slots }()
@@ -183,17 +214,7 @@ func (s *CanonicalService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 120*time.Second)
 	defer cancel()
-	if parts[1] == "v1" && r.Method == http.MethodPost && len(parts) == 5 && operation == "head-challenge" {
-		raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 2048))
-		if err != nil {
-			canonicalFailure(w, journal.Failure("RequestInvalid"))
-			return
-		}
-		request, err := decodeHead(raw)
-		if err != nil {
-			canonicalFailure(w, journal.Failure("RequestInvalid"))
-			return
-		}
+	if head {
 		proof, err := s.Head(ctx, log, request)
 		if err != nil {
 			canonicalFailure(w, err)
@@ -202,17 +223,8 @@ func (s *CanonicalService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(proof)
 		return
 	}
-	if parts[1] != "v2" || r.TLS == nil || len(r.TLS.VerifiedChains) == 0 || len(r.TLS.PeerCertificates) == 0 {
-		canonicalFailure(w, journal.Failure("AuthenticationDenied"))
-		return
-	}
-	principal, ok := s.clients[r.TLS.PeerCertificates[0].Subject.CommonName]
-	if !ok || !includesLog(principal.Logs, log) {
-		canonicalFailure(w, journal.Failure("AuthenticationDenied"))
-		return
-	}
 	if r.Method == http.MethodPost && len(parts) == 5 && operation == "authority-challenge" {
-		raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 2048))
+		raw, err := readBody(w, r, 2048)
 		var request AuthorityChallengeRequest
 		if err != nil || journal.DecodeStrict(raw, &request, 2048) != nil {
 			canonicalFailure(w, journal.Failure("RequestInvalid"))
@@ -263,7 +275,7 @@ func (s *CanonicalService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if operation == "transitions" {
 		maximum = journal.MaxRecordBytes
 	}
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, int64(maximum)))
+	raw, err := readBody(w, r, maximum)
 	if err != nil {
 		canonicalFailure(w, journal.Failure("RequestInvalid"))
 		return
@@ -326,6 +338,21 @@ func (s *CanonicalService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = json.NewEncoder(w).Encode(state)
+}
+
+const bodyTimeout = 5 * time.Second
+
+// readBody allows a short time for the whole body. The deadline is lifted after a
+// complete body, because the server watches the connection during the handler. After
+// a failure it stays, so the server does not wait for the rest of the body either.
+func readBody(w http.ResponseWriter, r *http.Request, maximum int) ([]byte, error) {
+	connection := http.NewResponseController(w)
+	limited := connection.SetReadDeadline(time.Now().Add(bodyTimeout)) == nil
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, int64(maximum)))
+	if err == nil && limited {
+		_ = connection.SetReadDeadline(time.Time{})
+	}
+	return raw, err
 }
 func includesLog(values []string, want string) bool {
 	for _, value := range values {

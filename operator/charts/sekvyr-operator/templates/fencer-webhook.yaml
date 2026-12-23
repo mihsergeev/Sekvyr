@@ -34,7 +34,10 @@ webhooks:
         scope: Namespaced
     # Match conditions use immutable request namespace/name. Object labels are
     # deliberately not a selector because an ordinary writer could remove them.
+    # A deletecollection review has no request name, only the old object. A request
+    # with neither is sent to the fencer, which denies it.
     matchConditions:
       - name: exact-installation-and-managed-names
-        expression: {{ printf "request.namespace == %s && ((request.resource.group == '' && request.resource.resource == 'secrets' && request.name in %s) || (request.resource.group == 'apps' && request.resource.resource == 'deployments' && request.name in %s))" (.Release.Namespace | toJson) ($secrets | toJson) ($deployments | toJson) | quote }}
+        {{- $name := "(has(request.name) && request.name != '' ? request.name : (oldObject != null && has(oldObject.metadata.name) ? oldObject.metadata.name : ''))" }}
+        expression: {{ printf "request.namespace == %s && ((request.resource.group == '' && request.resource.resource == 'secrets' && %s in %s) || (request.resource.group == 'apps' && request.resource.resource == 'deployments' && %s in %s))" (.Release.Namespace | toJson) $name (append $secrets "" | toJson) $name (append $deployments "" | toJson) | quote }}
 {{- end }}

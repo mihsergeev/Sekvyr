@@ -124,23 +124,7 @@ func run(args []string) error {
 	if err != nil {
 		return bootstrapFailure(err)
 	}
-	semaphore := make(chan struct{}, 8)
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/healthz" {
-			service.ServeHTTP(w, r)
-			return
-		}
-		select {
-		case semaphore <- struct{}{}:
-			defer func() { <-semaphore }()
-			service.ServeHTTP(w, r)
-		default:
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusServiceUnavailable)
-			_, _ = w.Write([]byte(`{"reason":"FencerBusy"}`))
-		}
-	})
-	server := &http.Server{Addr: *listen, Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second,
+	server := &http.Server{Addr: *listen, Handler: fencing.Handler(service), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second,
 		WriteTimeout: 35 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10,
 		TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12}, ErrorLog: log.New(io.Discard, "", 0)}
 	go func() {

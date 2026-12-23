@@ -4,6 +4,7 @@ import copy
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import unittest
@@ -399,6 +400,12 @@ class HelmTests(unittest.TestCase):
         self.assertIn('"operator-state"', expression)
         self.assertIn('"billing-env"', expression)
         self.assertNotIn("fencer-signing", expression)
+        # deletecollection has no request name: the old object identifies it, and
+        # a request without any name is sent to the fencer, which denies it.
+        self.assertEqual(expression.count("oldObject.metadata.name"), 4)
+        for names in re.findall(r"\bin (\[[^\]]*\])", expression):
+            self.assertIn("", json.loads(names))
+        self.assertEqual(len(re.findall(r"\bin \[", expression)), 2)
         ordinary = next(resource for resource in resources if resource["kind"] == "Deployment" and resource["metadata"]["name"] == "check-operator")
         projected = next(value for value in ordinary["spec"]["template"]["spec"]["volumes"] if value["name"] == "fencer-api")
         self.assertEqual(projected["projected"]["sources"][0]["serviceAccountToken"]["audience"], "sekvyr-fence")
