@@ -62,17 +62,34 @@ func keyPath(configPath string) string {
 	if path := os.Getenv("SEKVYR_NODE_KEY"); path != "" {
 		return path
 	}
-	if dir := os.Getenv("STATE_DIRECTORY"); dir != "" {
+	if dir := stateDir(); dir != "" {
 		return filepath.Join(dir, "node.key")
-	}
-	if serviceStateReadable() {
-		return filepath.Join(serviceState, "node.key")
 	}
 	return filepath.Join(filepath.Dir(configPath), "node.key")
 }
 
 // serviceState - каталог состояния службы (StateDirectory=sekvyr в юните).
-const serviceState = "/var/lib/sekvyr"
+// Переменная - ради тестов.
+var serviceState = "/var/lib/sekvyr"
+
+// ownState - STATE_DIRECTORY принадлежит самому агенту (sekvyr agent), а не
+// юниту приложения, которое он запускает.
+var ownState = false
+
+// stateDir - каталог с ключом ноды и копиями значений, пусто - рядом с
+// конфигом. У sekvyr run в юните приложения STATE_DIRECTORY - каталог этого
+// приложения: там заводился второй ключ ноды, и e2e-проект отвечал отказом,
+// который повторная выдача ключа не лечила. Поэтому состояние службы главнее.
+func stateDir() string {
+	dir := os.Getenv("STATE_DIRECTORY")
+	if dir != "" && ownState {
+		return dir
+	}
+	if serviceStateReadable() {
+		return serviceState
+	}
+	return dir
+}
 
 // serviceStateReadable - есть ли ключ службы и читается ли он. Разовая команда
 // из консоли (sudo sekvyr render, sekvyr run в своем юните) не получает
@@ -306,7 +323,7 @@ func openAll(configPath string, res *secretsResponse) (string, error) {
 	for i := range res.Values {
 		plain, err := openSealed(key, res.Values[i].Value)
 		if err != nil {
-			return "", fmt.Errorf("%s: %w", res.Values[i].Name, err)
+			return "", fmt.Errorf("%q: %w", res.Values[i].Name, err)
 		}
 		res.Values[i].Value = plain
 	}

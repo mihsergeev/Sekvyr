@@ -270,6 +270,11 @@ func cmdAdd(args []string) error {
 		}
 	}
 
+	unlock, err := lockConfig(*config)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	cfg, err := loadConfig(*config)
 	if err != nil {
 		return err
@@ -453,6 +458,11 @@ func cmdRemove(args []string) error {
 	if err != nil {
 		return err
 	}
+	unlock, err := lockConfig(*config)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	cfg, err := loadConfig(*config)
 	if err != nil {
 		return err

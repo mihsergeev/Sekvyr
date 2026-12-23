@@ -44,14 +44,11 @@ type cached struct {
 
 // cacheDir - где лежат копии: там же, где ключ ноды.
 func cacheDir(cfg *Config) string {
-	if dir := os.Getenv("STATE_DIRECTORY"); dir != "" {
-		return dir
-	}
-	if path := os.Getenv("SEKVYR_NODE_KEY"); path != "" {
+	if path := os.Getenv("SEKVYR_NODE_KEY"); path != "" && os.Getenv("STATE_DIRECTORY") == "" {
 		return filepath.Dir(path)
 	}
-	if serviceStateReadable() {
-		return serviceState
+	if dir := stateDir(); dir != "" {
+		return dir
 	}
 	return filepath.Dir(cfg.path)
 }
@@ -168,6 +165,13 @@ func loadCache(cfg *Config) (*secretsResponse, string, error) {
 // Порядок именно такой: панель всегда главнее. Копия нужна ровно в одном
 // случае - когда без нее сервис не поднимется вообще.
 func fetchOrCache(cfg *Config, useCache bool) (*secretsResponse, error) {
+	if r := cfg.round; useCache && r != nil && r.down != nil {
+		// Панель в этом круге уже не ответила: второй раз ее таймаут ждет
+		// только тот, у кого копии нет.
+		if res, savedAt, err := loadCache(cfg); err == nil {
+			return fromCopy(res, savedAt, r.down), nil
+		}
+	}
 	res, err := fetch(cfg)
 	if err == nil {
 		if useCache {
@@ -176,6 +180,10 @@ func fetchOrCache(cfg *Config, useCache bool) (*secretsResponse, error) {
 			}
 		}
 		return res, nil
+	}
+	if cfg.context().Err() != nil {
+		// Запрос оборвала остановка службы, а не панель.
+		return nil, err
 	}
 	offline := unreachable(err)
 	var refused *panelError
@@ -193,6 +201,12 @@ func fetchOrCache(cfg *Config, useCache bool) (*secretsResponse, error) {
 		// следствие, и вести человека надо к первой.
 		return nil, fmt.Errorf(tr("%w (копии тоже нет: %v)", "%w (and there is no copy: %v)"), err, cacheErr)
 	}
-	fmt.Fprintf(os.Stderr, tr("sekvyr: панель недоступна (%v), значения взяты из копии от %s\n", "sekvyr: the panel is unreachable (%v), values taken from the copy of %s\n"), err, savedAt)
-	return res, nil
+	return fromCopy(res, savedAt, err), nil
+}
+
+// fromCopy помечает значения взятыми из копии и говорит об этом.
+func fromCopy(res *secretsResponse, savedAt string, cause error) *secretsResponse {
+	fmt.Fprintf(os.Stderr, tr("sekvyr: панель недоступна (%v), значения взяты из копии от %s\n", "sekvyr: the panel is unreachable (%v), values taken from the copy of %s\n"), cause, savedAt)
+	res.fallback = cause
+	return res
 }

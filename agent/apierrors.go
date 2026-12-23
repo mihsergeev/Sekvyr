@@ -28,6 +28,7 @@ var apiErrors = map[string]string{
 	"Значение не сошлось с ключом — возможна правка базы в обход панели":                                                     "a value does not match its key: the database may have been changed bypassing the panel",
 	"Такого объекта нет: номер вне допустимого диапазона":                                                                    "no such object: the number is out of range",
 	"Значение длиннее, чем помещается в базу":                                                                                "the value is longer than the database can hold",
+	"В запросе недопустимый символ Unicode: такие строки база не хранит":                                                     "the request has an invalid Unicode character: the database does not store such strings",
 	"В запросе нулевой символ: такие строки база не хранит":                                                                  "the request has a NUL character: the database does not store such strings",
 	"Такая запись уже есть: ее только что завели параллельно. Обновите страницу":                                             "this record already exists: a parallel request has just created it",
 	"Окружение удалили, пока выполнялся запрос: обновите страницу":                                                           "the environment was deleted while the request was running",

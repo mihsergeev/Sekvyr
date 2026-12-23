@@ -92,6 +92,37 @@ type Config struct {
 	// Откуда конфиг прочитан. Рядом с ним живет ключ ноды (см. e2e.go), и
 	// путь нужно помнить, а не угадывать заново.
 	path string
+
+	// Круг службы, в котором идет запрос. У разовых команд его нет.
+	round *round
+}
+
+// round - один круг службы по приложениям. Раньше каждое приложение брало
+// токен дважды (значения и отчет), и при панели, которая не отвечает, каждое
+// ждало оба таймаута: после перезагрузки ноды двадцатое приложение получало
+// файл из копии через тринадцать минут.
+type round struct {
+	// Остановка службы обрывает запрос, а не ждет его таймаута.
+	ctx context.Context
+
+	token   string
+	tokenAt time.Time
+
+	// Панель в этом круге не ответила: приложениям, у которых есть копия
+	// значений, она отдается сразу.
+	down error
+}
+
+// tokenReuse - сколько токен служит в пределах круга. Сам он живет дольше, но
+// круг бывает длинным (команда после изменения - до получаса), и просроченный
+// токен панель встретила бы отказом.
+const tokenReuse = time.Minute
+
+func (c *Config) context() context.Context {
+	if c.round != nil {
+		return c.round.ctx
+	}
+	return context.Background()
 }
 
 type value struct {
@@ -120,6 +151,8 @@ type secretsResponse struct {
 	Project     string  `json:"project"`
 	Environment string  `json:"environment"`
 	Values      []value `json:"values"`
+	// Почему значения взяты из копии, а не от панели. Пусто - от панели.
+	fallback error
 	// Проект с шифрованием в браузере: значения запечатаны, а ключ к ним
 	// приходит обернутым на ключ этой ноды (см. e2e.go).
 	E2E        bool        `json:"e2e"`
@@ -297,14 +330,14 @@ func saveConfig(path string, cfg *Config) error {
 	return os.Rename(tmp, path)
 }
 
-func post(url string, body any, token string, out any) error {
+func post(ctx context.Context, url string, body any, token string, out any) error {
 	var buf bytes.Buffer
 	if body != nil {
 		if err := json.NewEncoder(&buf).Encode(body); err != nil {
 			return err
 		}
 	}
-	req, err := http.NewRequest(http.MethodPost, url, &buf)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, &buf)
 	if err != nil {
 		return err
 	}
@@ -315,8 +348,8 @@ func post(url string, body any, token string, out any) error {
 	return do(req, out)
 }
 
-func get(url string, token string, out any) error {
-	req, err := http.NewRequest(http.MethodGet, url, nil)
+func get(ctx context.Context, url string, token string, out any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err
 	}
@@ -332,14 +365,28 @@ func get(url string, token string, out any) error {
 // название кода, остальное сводится в строку и режется по буквам, а не по
 // байтам, чтобы не разорвать русскую.
 func shortBody(raw []byte, code int) string {
-	text := strings.Join(strings.Fields(string(raw)), " ")
+	text := plainText(string(raw))
 	if text == "" || strings.HasPrefix(text, "<") {
 		return http.StatusText(code)
 	}
-	if r := []rune(text); len(r) > 300 {
-		text = string(r[:300]) + "..."
-	}
 	return text
+}
+
+// plainText - текст от панели для терминала и журнала: одна строка не длиннее
+// 300 букв, без управляющих и невидимых символов. Иначе подмененная панель
+// стирала бы экран root и дописывала в журнал службы строки от имени агента.
+func plainText(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return ' '
+		}
+		return r
+	}, s)
+	s = strings.Join(strings.Fields(s), " ")
+	if r := []rune(s); len(r) > 300 {
+		s = string(r[:300]) + "..."
+	}
+	return s
 }
 
 // panelError - отказ панели с кодом ответа. По коду fetchOrCache решает, можно
@@ -363,10 +410,13 @@ func (e *netError) Unwrap() error { return e.err }
 // агент писал непонятное "unexpected end of JSON input".
 const maxBody = 32 << 20
 
+// panelTimeout - сколько ждать ответа панели. Переменная - ради тестов.
+var panelTimeout = 20 * time.Second
+
 func do(req *http.Request, out any) error {
 	req.Header.Set("User-Agent", "sekvyr-agent/"+Version)
 	client := &http.Client{
-		Timeout: 20 * time.Second,
+		Timeout: panelTimeout,
 		CheckRedirect: func(next *http.Request, via []*http.Request) error {
 			// Go can replay POST credentials on 307/308 even when it strips
 			// Authorization. Keep both the body and headers on the panel origin.
@@ -403,7 +453,7 @@ func do(req *http.Request, out any) error {
 			}
 			if json.Unmarshal(raw, &body) == nil {
 				if text, ok := body.Detail.(string); ok {
-					detail = apiError(text)
+					detail = plainText(apiError(text))
 				}
 			}
 			if detail == "" {
@@ -449,6 +499,21 @@ func unreachable(err error) bool {
 }
 
 func token(cfg *Config) (string, error) {
+	if r := cfg.round; r != nil && r.token != "" && time.Since(r.tokenAt) < tokenReuse {
+		return r.token, nil
+	}
+	access, err := newToken(cfg)
+	if r := cfg.round; r != nil {
+		r.token, r.tokenAt, r.down = access, time.Now(), nil
+		var gone *netError
+		if errors.As(err, &gone) {
+			r.down = err
+		}
+	}
+	return access, err
+}
+
+func newToken(cfg *Config) (string, error) {
 	var res struct {
 		AccessToken string `json:"access_token"`
 	}
@@ -465,7 +530,7 @@ func token(cfg *Config) (string, error) {
 		}
 		body = map[string]string{"kubernetes_token": strings.TrimSpace(string(raw))}
 	}
-	if err := post(cfg.URL+"/api/v1/machine/token", body, "", &res); err != nil {
+	if err := post(cfg.context(), cfg.URL+"/api/v1/machine/token", body, "", &res); err != nil {
 		return "", err
 	}
 	if res.AccessToken == "" || strings.IndexFunc(res.AccessToken, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
@@ -475,6 +540,7 @@ func token(cfg *Config) (string, error) {
 }
 
 func fetch(cfg *Config) (*secretsResponse, error) {
+	reused := cfg.round != nil && cfg.round.token != ""
 	access, err := token(cfg)
 	if err != nil {
 		return nil, err
@@ -484,7 +550,17 @@ func fetch(cfg *Config) (*secretsResponse, error) {
 		query.Set("group", cfg.Group)
 	}
 	var res secretsResponse
-	if err := get(cfg.URL+"/api/v1/machine/secrets?"+query.Encode(), access, &res); err != nil {
+	err = get(cfg.context(), cfg.URL+"/api/v1/machine/secrets?"+query.Encode(), access, &res)
+	if cfg.round != nil && err != nil {
+		// Токен этого круга могли отозвать, а сеть - пропасть: следующий
+		// запрос берет новый и заодно узнает, жива ли панель.
+		cfg.round.token = ""
+		var refused *panelError
+		if reused && errors.As(err, &refused) && refused.code == http.StatusUnauthorized {
+			return fetch(cfg)
+		}
+	}
+	if err != nil {
 		return nil, err
 	}
 	// The panel sends an explicit array, including [] for an empty
@@ -543,6 +619,11 @@ func cmdConfig(args []string) error {
 	// Группу перезаписываем всегда, в том числе пустым значением: она была от
 	// прежнего проекта, и "оставить как есть" здесь означает искать чужое место.
 	cfg.Group = *group
+	unlock, err := lockConfig(*out)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if err := saveConfig(*out, cfg); err != nil {
 		return err
 	}
@@ -576,6 +657,19 @@ func cmdEnroll(args []string) error {
 			"сервер уже подключен (конфиг %s): окружение ему выдается в панели на странице сервера, кнопкой \"Подключить приложение\". Подключить заново с новой личностью: --force",
 			"this server is already connected (config %s): grant it an environment in the panel, on the server page, with \"Connect an application\". To connect again with a new identity: --force"), *config)
 	}
+	// Записать конфиг должно получиться до обращения к панели: токен
+	// одноразовый, и секрет, который некуда положить, пропадал вместе с ним.
+	if err := checkWritable(*config); err != nil {
+		return fmt.Errorf(tr("конфиг %s не записать, токен не использован: %w", "config %s cannot be written, the token was not used: %w"), *config, err)
+	}
+	unlock, err := lockConfig(*config)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	// Установщик подключает во временном каталоге рядом с конфигом и потом
+	// удаляет его пустым.
+	defer os.Remove(lockPath(*config))
 	host := *name
 	if host == "" {
 		host, _ = os.Hostname()
@@ -589,7 +683,7 @@ func cmdEnroll(args []string) error {
 		Group        string `json:"group"`
 		Env          string `json:"env"`
 	}
-	err := post(strings.TrimRight(*url, "/")+"/api/v1/machine/enroll", map[string]string{
+	err = post(context.Background(), strings.TrimRight(*url, "/")+"/api/v1/machine/enroll", map[string]string{
 		"token":         *one,
 		"hostname":      host,
 		"agent_version": Version,
@@ -777,11 +871,7 @@ func effective(values []value) ([]value, []string) {
 }
 
 func renderEnv(values []value) (string, []string) {
-	values, shadowed := effective(values)
-	for _, name := range shadowed {
-		fmt.Fprintf(os.Stderr, tr("sekvyr: ключ %s перекрыт одноименным из другой папки: в файле окружения папок нет\n",
-			"sekvyr: key %s is shadowed by a key with the same name in another folder: an environment file has no folders\n"), name)
-	}
+	values, _ = effective(values)
 	var b strings.Builder
 	var skipped []string
 	for _, v := range values {
@@ -806,6 +896,23 @@ func warnSkipped(app string, names []string) {
 	}
 }
 
+// warnValues говорит о ключах, которые в файле значат не то, чего ждут:
+// перекрытых одноименным из другой папки и тех, где есть возврат каретки.
+// Значения не печатает. Зовется, как и warnSkipped, только при записи файла.
+func warnValues(app string, values []value) {
+	kept, shadowed := effective(values)
+	for _, name := range shadowed {
+		fmt.Fprintf(os.Stderr, tr("sekvyr: %s: ключ %q перекрыт одноименным из другой папки: в файле окружения папок нет\n",
+			"sekvyr: %s: key %q is shadowed by a key with the same name in another folder: an environment file has no folders\n"), app, name)
+	}
+	for _, v := range kept {
+		if strings.Contains(v.Value, "\r") && !fileBadName(v.Name) {
+			fmt.Fprintf(os.Stderr, tr("sekvyr: %s: в значении ключа %q есть возврат каретки (переносы строк Windows): docker compose прочтет его верно, а EnvironmentFile systemd - как два символа \\r. Уберите его в панели или запускайте через sekvyr run\n",
+				"sekvyr: %s: the value of key %q has a carriage return (Windows line endings): docker compose reads it correctly, systemd EnvironmentFile reads it as the two characters \\r. Remove it in the panel or use sekvyr run\n"), app, v.Name)
+		}
+	}
+}
+
 // quote повторяет правила панели (secrets_store._quote в бэкенде): файл
 // читают docker compose (env_file) и systemd (EnvironmentFile), и значение
 // должно дойти до приложения ровно таким, каким его задали.
@@ -820,7 +927,9 @@ func warnSkipped(app string, names []string) {
 //   - Одинарные не годятся, если в значении есть апостроф, возврат каретки
 //     или оно кончается обратным слешем: compose примет \' за экранированную
 //     кавычку и не найдет конец значения. Тогда двойные кавычки с
-//     экранированием \, ", $ и \r. Обратный апостроф не экранируем: compose
+//     экранированием \, ", $ и \r. Systemd \r обратно не раскрывает, а записи,
+//     которую оба прочли бы верно, нет: об этом говорит warnValues.
+//     Обратный апостроф не экранируем: compose
 //     оставил бы \` как есть (проверено вживую вместе с systemd и sh). Shell
 //     же выполнил бы его, поэтому подключать файл через source нельзя, и
 //     docs/app-docker говорит это прямо: значение с апострофом и обратным
@@ -884,6 +993,7 @@ func cmdRender(args []string) error {
 	}
 	text, skipped := renderEnv(res.Values)
 	warnSkipped("render", skipped)
+	warnValues("render", res.Values)
 	if *out == "" {
 		fmt.Print(text)
 		return nil
@@ -1120,12 +1230,28 @@ func cmdAgent(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	if *interval < minInterval {
+		// Не отказ: юнит с таким интервалом после самообновления не должен
+		// перестать запускаться.
+		fmt.Fprintf(os.Stderr, tr("sekvyr: --interval %s слишком мал, беру %s\n", "sekvyr: --interval %s is too short, using %s\n"), *interval, minInterval)
+		*interval = minInterval
+	}
 	mode, err := parseMode(*modeText)
 	if err != nil {
 		return err
 	}
+	// STATE_DIRECTORY службы - ее собственный (см. stateDir).
+	ownState = true
+	// Правка конфига ниже не должна затереть sekvyr add, идущий рядом. Занятый
+	// конфиг службу не останавливает.
+	unlock, err := lockConfig(*config)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "sekvyr:", err)
+		unlock = func() {}
+	}
 	base, err := loadConfig(*config)
 	if err != nil {
+		unlock()
 		return err
 	}
 	// Флаги -o и --on-change остаются: так агент ставили раньше, и обновление
@@ -1181,6 +1307,8 @@ func cmdAgent(args []string) error {
 		}
 	}
 
+	unlock()
+
 	// Остановка службы не ждет конца круга: зависшая команда после изменения
 	// снимается сразу, а не через полчаса, когда systemd уже добил бы агента.
 	ctx, stopped := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -1200,27 +1328,9 @@ func cmdAgent(args []string) error {
 	// незачем ждать до часа, она пробуется сразу.
 	hookCmd := map[string]string{}
 
-	lastUpdateCheck := time.Now()
-	nextSync := time.NewTimer(0)
-	defer nextSync.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-nextSync.C:
-		}
-		// Конфиг перечитываем каждый круг: `sekvyr add` дописывает приложение
-		// и ничего не перезапускает - значения просто приезжают следующей
-		// минутой. Перезапуск службы ради новой строки в списке был бы лишним
-		// шагом ровно там, где мы их убираем.
-		cfg, err := loadConfig(*config)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, tr("sekvyr: конфиг не перечитался:", "sekvyr: could not re-read the config:"), err)
-			// Leave the applied files in place. Falling back to the startup
-			// config can resend superseded credentials and revive removed apps.
-			nextSync.Reset(*interval)
-			continue
-		}
+	// serve - приложения, которые обслуживаются по этому конфигу, и строки о
+	// тех, что пропущены.
+	serve := func(cfg *Config) ([]App, []string) {
 		if memBound != nil {
 			for i, app := range cfg.Apps {
 				if app.same(*memBound) && app.defaults().Out == (App{Project: app.Project}).defaults().Out {
@@ -1243,10 +1353,35 @@ func cmdAgent(args []string) error {
 			}
 			list = append(list, app)
 		}
+		return splitShared(list)
+	}
+
+	lastUpdateCheck := time.Now()
+	nextSync := time.NewTimer(0)
+	defer nextSync.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-nextSync.C:
+		}
+		// Конфиг перечитываем каждый круг: `sekvyr add` дописывает приложение
+		// и ничего не перезапускает - значения просто приезжают следующей
+		// минутой. Перезапуск службы ради новой строки в списке был бы лишним
+		// шагом ровно там, где мы их убираем.
+		cfg, err := loadConfig(*config)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, tr("sekvyr: конфиг не перечитался:", "sekvyr: could not re-read the config:"), err)
+			// Leave the applied files in place. Falling back to the startup
+			// config can resend superseded credentials and revive removed apps.
+			nextSync.Reset(*interval)
+			continue
+		}
+		cfg.round = &round{ctx: ctx}
 		// Конфиг правят и руками, а `add` проверяет общий файл только у
 		// себя. Пропущенное приложение называется каждый круг, как и любая
 		// другая ошибка: молчание здесь выглядело бы как работа.
-		list, clashes := splitShared(list)
+		list, clashes := serve(cfg)
 		for _, clash := range clashes {
 			fmt.Fprintln(os.Stderr, clash)
 		}
@@ -1265,6 +1400,9 @@ func cmdAgent(args []string) error {
 				removeCache(appCfg)
 			}
 			res, err := fetchOrCache(appCfg, !*noCache)
+			if ctx.Err() != nil {
+				return nil
+			}
 			if err != nil {
 				// Ни панели, ни копии - оставляем файл как есть. Сервис
 				// переживает перезагрузку панели, а не падает вместе с ней.
@@ -1272,10 +1410,26 @@ func cmdAgent(args []string) error {
 				// Ключ ноды панель узнает только из отчета. Для e2e-проекта,
 				// которому ключ еще не выдан, значения не приходят никогда, и
 				// без этого отчета выдать ключ было бы нельзя вовсе.
-				reportKey(appCfg)
+				reportAlive(appCfg, err)
 				continue
 			}
 			text, skipped := renderEnv(res.Values)
+			// Пока шел запрос или команда соседнего приложения, это могли
+			// убрать (sekvyr rm) или перенести (add -o): без проверки его файл
+			// и копия значений появлялись бы снова, и убрать их было бы уже
+			// некому. Под блокировкой только запись, без команды и запросов.
+			unlock, err := lockConfig(*config)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "sekvyr: %s: %v\n", app.name(), err)
+				continue
+			}
+			if served, known := stillServed(*config, serve, app); !served {
+				if !known {
+					removeCache(appCfg)
+				}
+				unlock()
+				continue
+			}
 			// Сравниваем с тем, что лежит на диске, а не с тем, что агент писал
 			// в прошлый раз: файл могли удалить (`sekvyr rm` и снова `add`,
 			// уборка /run, руки человека), и агент обязан его вернуть. Память о
@@ -1297,48 +1451,47 @@ func cmdAgent(args []string) error {
 			} else if changed {
 				fmt.Printf(tr("sekvyr: %s — значения обновлены (%s)\n", "sekvyr: %s: values updated (%s)\n"), app.name(), keysCount(len(res.Values)-len(skipped)))
 				warnSkipped(app.name(), skipped)
+				warnValues(app.name(), res.Values)
 				hook = true
 			}
-			if hook && app.OnChange != "" && written {
+			hook = hook && app.OnChange != "" && written
+			if hook {
 				// Отметка - до запуска: агента могут убить посреди команды
 				// (OOM, kill -9), и тогда о несделанной команде помнит только
-				// она.
+				// она. Она же остается, если команда не прошла: перезапуск
+				// агента не должен терять повтор, раз файл уже свежий.
 				_ = os.WriteFile(marker, nil, 0o600)
+			}
+			unlock()
+			if hook {
 				if runHook(ctx, app.OnChange) {
 					delete(failedHook, app.Out)
 					delete(hookDelay, app.Out)
 					delete(hookNext, app.Out)
 					_ = os.Remove(marker)
-				} else {
-					// Отметка на диске: перезапуск агента посреди упавшей или
-					// прерванной команды (повторный запуск установщика,
-					// остановка службы) не должен терять повтор, раз файл уже
-					// свежий.
-					_ = os.WriteFile(marker, nil, 0o600)
-					if ctx.Err() == nil {
-						failedHook[app.Out] = true
-						delay := hookDelay[app.Out] * 2
-						if delay < time.Minute {
-							delay = time.Minute
-						}
-						if delay > time.Hour {
-							delay = time.Hour
-						}
-						hookDelay[app.Out] = delay
-						hookNext[app.Out] = time.Now().Add(delay)
+				} else if ctx.Err() == nil {
+					failedHook[app.Out] = true
+					delay := hookDelay[app.Out] * 2
+					if delay < time.Minute {
+						delay = time.Minute
 					}
+					if delay > time.Hour {
+						delay = time.Hour
+					}
+					hookDelay[app.Out] = delay
+					hookNext[app.Out] = time.Now().Add(delay)
 				}
 			} else if app.OnChange == "" {
 				delete(failedHook, app.Out)
 				_ = os.Remove(marker)
 			}
-			if written {
+			if written && res.fallback == nil {
 				report(appCfg, res, app.Out)
 			} else {
-				// Файл не записан: зеленая точка и свежее время на странице
-				// окружения были бы неправдой. Панель узнает только, что агент
-				// жив.
-				reportKey(appCfg)
+				// Файл не записан или значения из копии: зеленая точка и
+				// свежее время на странице окружения были бы неправдой. Панель
+				// узнает только, что агент жив.
+				reportAlive(appCfg, res.fallback)
 			}
 		}
 
@@ -1372,6 +1525,29 @@ func cmdAgent(args []string) error {
 		}
 		nextSync.Reset(*interval)
 	}
+}
+
+// minInterval - чаще этого служба панель не спрашивает: с --interval 0s она
+// слала бы запросы без остановки. Переменная - ради тестов.
+var minInterval = time.Second
+
+// stillServed - обслуживается ли приложение нынешним конфигом ровно так, как
+// было в начале круга. known - есть ли оно в нем вообще, пусть и с другим
+// файлом: тогда его копия значений еще нужна.
+func stillServed(config string, serve func(*Config) ([]App, []string), app App) (served, known bool) {
+	cfg, err := loadConfig(config)
+	if err != nil {
+		// Об этом скажет следующий круг. Приложенные файлы остаются как есть.
+		return false, true
+	}
+	list, _ := serve(cfg)
+	for _, now := range list {
+		if now == app {
+			return true, true
+		}
+		known = known || now.same(app)
+	}
+	return false, known
 }
 
 // reexec заменяет процесс новым бинарем с теми же аргументами и окружением.
@@ -1490,7 +1666,7 @@ func report(cfg *Config, res *secretsResponse, out string) {
 	// Про какое приложение отчет и куда приезжают значения. Панель показывает
 	// это на странице окружения: сервер, файл, время. Иначе там видно только
 	// имя сервера, а какое из его приложений читает эти переменные - нет.
-	_ = post(cfg.URL+"/api/v1/machine/report", map[string]string{
+	_ = post(cfg.context(), cfg.URL+"/api/v1/machine/report", map[string]string{
 		"agent_version": Version,
 		"applied":       applied,
 		"public_key":    pub,
@@ -1517,12 +1693,21 @@ func reportKey(cfg *Config) {
 	if err != nil {
 		pub = ""
 	}
-	_ = post(cfg.URL+"/api/v1/machine/report", map[string]string{
+	_ = post(cfg.context(), cfg.URL+"/api/v1/machine/report", map[string]string{
 		"agent_version": Version,
 		"public_key":    pub,
 		"os":            osName(),
 		"local_ip":      localIP(cfg.URL),
 	}, access, nil)
+}
+
+// reportAlive - reportKey, если есть кому его слать: панель, которая не
+// ответила на запрос значений, заняла бы круг еще на один таймаут.
+func reportAlive(cfg *Config, cause error) {
+	var gone *netError
+	if !errors.As(cause, &gone) {
+		reportKey(cfg)
+	}
 }
 
 // reportSharedKey - ключ ноды из render и run, только когда он задан явно
@@ -1793,7 +1978,7 @@ func newer(a, b string) bool {
 
 func fetchManifest(cfg *Config) (*manifest, error) {
 	var m manifest
-	if err := get(cfg.URL+"/api/v1/machine/agent/manifest", "", &m); err != nil {
+	if err := get(cfg.context(), cfg.URL+"/api/v1/machine/agent/manifest", "", &m); err != nil {
 		return nil, err
 	}
 	if err := verifyManifest(&m); err != nil {
@@ -1850,7 +2035,10 @@ func cmdUpdate(args []string) error {
 	if *restart != "" {
 		return restartAgentUnit(*restart)
 	}
-	if _, err := exec.LookPath("systemctl"); err == nil {
+	if newer(m.Version, Version) {
+		fmt.Println(tr("работающая служба перейдет на нее при своей проверке обновлений (раз в 6 часов, если не задан --no-update); сразу: sekvyr update --restart sekvyr-agent",
+			"the running service switches to it at its own update check (every 6 hours unless --no-update is set); to switch now: sekvyr update --restart sekvyr-agent"))
+	} else if _, err := exec.LookPath("systemctl"); err == nil {
 		fmt.Println(tr("работающая служба остается на прежней версии до перезапуска: sudo systemctl restart sekvyr-agent (или sekvyr update --restart sekvyr-agent)",
 			"the running service stays on the previous version until it restarts: sudo systemctl restart sekvyr-agent (or sekvyr update --restart sekvyr-agent)"))
 	} else {
@@ -1883,7 +2071,11 @@ func applyUpdate(cfg *Config, m *manifest) error {
 	// обрыва, остановило бы агента навсегда, и значения на ноде перестали бы
 	// обновляться.
 	client := &http.Client{Timeout: 5 * time.Minute}
-	res, err := client.Get(cfg.URL + "/api/v1/machine/agent?arch=" + runtime.GOARCH)
+	req, err := http.NewRequestWithContext(cfg.context(), http.MethodGet, cfg.URL+"/api/v1/machine/agent?arch="+runtime.GOARCH, nil)
+	if err != nil {
+		return err
+	}
+	res, err := client.Do(req)
 	if err != nil {
 		return err
 	}
@@ -1932,8 +2124,16 @@ func installUpdate(path string, running os.FileInfo, blob []byte) error {
 		return err
 	}
 	if !os.SameFile(running, installed) {
-		return errors.New(tr("бинарь агента уже заменен, повторите обновление из новой версии",
-			"the agent binary has already been replaced, retry the update from the installed version"))
+		// Другой процесс (sekvyr update руками, второй экземпляр службы) уже
+		// поставил ровно эту проверенную версию: остается перейти на нее.
+		// Иначе служба навсегда осталась бы на старой. Любой другой файл не
+		// трогаем и не запускаем: его версию мы не знаем, и это может быть
+		// откат, который человек сделал через --allow-downgrade.
+		if disk, err := os.ReadFile(path); err == nil && bytes.Equal(disk, blob) {
+			return os.Chmod(path, 0o755)
+		}
+		return errors.New(tr("бинарь агента уже заменен другой версией: перезапустите службу, чтобы перейти на нее (sudo systemctl restart sekvyr-agent)",
+			"the agent binary has already been replaced with another version: restart the service to switch to it (sudo systemctl restart sekvyr-agent)"))
 	}
 	return writeFile(path, string(blob), 0o755)
 }

@@ -63,6 +63,10 @@ identity, pass `--reenroll`.
 "Without a project" connects just the agent: the command has no `--project`
 and `--env`, and applications are added later from the server page.
 
+If a server runs several agent instances, `--uninstall --unit NAME` removes only
+that one: its unit, config and values files. The shared binary, node key and
+machine identity stay for the others.
+
 Installer options worth knowing: `--dir` for another agent directory, and
 `--no-cache` if you do not want the encrypted copy of values on disk (a later run
 of the installer keeps it; `--cache` turns the copy back on). With `--no-cache`
@@ -264,7 +268,8 @@ agent restart.
   when it is unreachable: if access was revoked or the environment is gone, the
   copy is not used. If you do not want a copy on disk, install the agent with
   `--no-cache`: then without the panel no file appears and the container cannot
-  be recreated.
+  be recreated. While values come from the copy, the panel does not show them as
+  delivered: the environment keeps its previous sync time.
 - **One server means one identity in the panel and one service**, however many
   applications it serves. The audit log shows which environment the agent
   fetched. The agent asks every minute, but a repeated read of the same values
@@ -275,7 +280,11 @@ agent restart.
   that reads the file itself under another user cannot; give it the values
   through compose or systemd instead.
 - **The file is in the docker compose format, not a shell script.** compose and
-  systemd `EnvironmentFile` read it exactly, but do not `source` it in a shell:
+  systemd `EnvironmentFile` read it exactly, with one exception: systemd reads a
+  carriage return (Windows line endings, common in certificates) as the two
+  characters `\r`. The agent warns about such a key when it writes the file.
+  Remove the carriage return in the panel or start the process with
+  `sekvyr run`. Do not `source` the file in a shell:
   a value holding both an apostrophe and a backtick cannot be written so that
   compose and the shell read it the same way, and the shell would run what is
   between the backticks. To start a process with the values without compose,

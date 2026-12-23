@@ -17,6 +17,7 @@ import (
 func TestAgentReloadFailureDoesNotReuseStartupConfig(t *testing.T) {
 	const childConfig = "SEKVYR_TEST_AGENT_RELOAD_CONFIG"
 	if path := os.Getenv(childConfig); path != "" {
+		minInterval = 0
 		if err := cmdAgent([]string{"--config", path, "--interval", "30ms", "--no-cache", "--no-update"}); err != nil {
 			t.Fatal(err)
 		}

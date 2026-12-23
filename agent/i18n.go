@@ -84,6 +84,11 @@ func cmdLang(args []string) error {
 	if _, err := os.Stat(*config); err != nil {
 		return fmt.Errorf(tr("конфиг %s: %w (сначала выполните enroll)", "config %s: %w (run enroll first)"), *config, err)
 	}
+	unlock, err := lockConfig(*config)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	cfg, err := loadConfig(*config)
 	if err != nil {
 		return err

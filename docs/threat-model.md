@@ -227,7 +227,9 @@ old release with a known hole without forging anything - the signature on a past
 release is genuine and passes the check. A downgrade stays a human decision:
 `sudo sekvyr update --allow-downgrade --restart sekvyr-agent` on that node
 (without `--restart` the running service stays on its version until it
-restarts).
+restarts). After an update forward without `--restart` the service moves to the
+installed version by itself, at its own check every 6 hours, and only if the
+file on disk matches the signed hash (since 1.0.8).
 
 What a compromised panel can still do is keep serving the last release it has
 and never offer a newer one: the fleet then stays on that version. The release

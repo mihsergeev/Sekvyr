@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -20,7 +21,7 @@ func TestPanelCredentialsStayOnConfiguredOrigin(t *testing.T) {
 	defer panel.Close()
 
 	_, tokenErr := token(&Config{URL: panel.URL, ClientID: "fixture-id", ClientSecret: "fixture-only"})
-	bearerErr := get(panel.URL, "fixture-bearer", nil)
+	bearerErr := get(context.Background(), panel.URL, "fixture-bearer", nil)
 	if forwarded.Load() {
 		t.Error("cross-origin redirect forwarded a credential-bearing request")
 	}
