@@ -289,6 +289,13 @@ while :; do
     rc=0
     SEKVYR_APP="$APP" SEKVYR_BACKUP_RESULT="$BACKUP_RESULT" ops/backup.sh || rc=$?
     [ "$rc" = "0" ] && break
+    # 74 - бэкап снят и лежит здесь, не уехала только копия на другую машину.
+    # Для отката он годится, и чужая недоступная машина обновление не держит.
+    if [ "$rc" = "74" ]; then
+        msg "  ВНИМАНИЕ: бэкап снят, но копия на другую машину не уехала (причина выше). Продолжаю обновление." \
+            "  WARNING: the backup was taken, but its copy did not reach the other machine (see above). Continuing the update." >&2
+        break
+    fi
     if [ "$rc" = "75" ] && [ $tries -lt 60 ]; then
         [ $tries = 0 ] && msg "  идет другой бэкап, жду его окончания" "  another backup is running, waiting for it to finish"
         tries=$((tries + 1))
@@ -300,6 +307,59 @@ while :; do
 done
 # backup.sh прежней версии файла не называет: тогда подсказка говорит общими словами.
 BACKUP_FILE="$(head -n 1 "$BACKUP_RESULT" 2>/dev/null || true)"
+
+# Откуда уходим - в файл рядом с .env: если новая версия не поднимется, скрипт
+# запускают еще раз, а к тому времени и код, и .env уже новые, и назвать
+# прежнюю версию без записи нечем. Запись прошлой неудачной попытки остается,
+# пока код стоит там, куда она его привела: её бэкап снят до миграций, а
+# сегодняшний может быть уже после них. Удачное обновление запись убирает, а
+# если панель с тех пор починили руками и она отвечает, запись не в счет:
+# откат к давнему бэкапу стер бы все, что сделано после него.
+panel_answers() {
+    $DC exec -T backend python -c \
+        "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health', timeout=3)" \
+        </dev/null >/dev/null 2>&1
+}
+UNDO="$APP/.update-undo"
+undo_field() { sed -n "s/^$1=//p" "$UNDO" 2>/dev/null | head -n 1; }
+FROM="$WAS"
+FROM_TAG="$OLD_TAG"
+RETRY=0
+if [ -f "$UNDO" ] && [ ! -L "$UNDO" ] && [ "$(undo_field to)" = "$(git rev-parse HEAD)" ] \
+    && [ -n "$(undo_field from)" ] && ! panel_answers; then
+    RETRY=1
+    FROM="$(undo_field from)"
+    FROM_TAG="$(undo_field tag)"
+    BACKUP_FILE="$(undo_field backup)"
+fi
+keep_undo() {
+    rm -f "$UNDO"
+    (umask 077 && printf 'from=%s\ntag=%s\nbackup=%s\nto=%s\n' \
+        "$FROM" "$FROM_TAG" "$BACKUP_FILE" "$(git rev-parse HEAD)" > "$UNDO") || true
+}
+
+# Миграции могли уже пройти: прежний код на новой схеме не поднимется, и
+# откат - это код, метка образов и база вместе. Сначала код и метка, потом
+# restore.sh: он перезапускает бэкенд, и новый перевел бы базу снова.
+undo_hint() {
+    [ "$SAME" != "1" ] || [ "$RETRY" = "1" ] || return 0
+    if [ "$GHCR" = "1" ]; then
+        msg "  В .env уже новая метка образов: SEKVYR_IMAGE_TAG=$NEW_TAG (была ${FROM_TAG:-latest})." \
+            "  .env already has the new image tag: SEKVYR_IMAGE_TAG=$NEW_TAG (it was ${FROM_TAG:-latest})." >&2
+        UNDO_RU="git checkout --detach $FROM, SEKVYR_IMAGE_TAG=${FROM_TAG:-latest} в .env, $DC up -d"
+        UNDO_EN="git checkout --detach $FROM, SEKVYR_IMAGE_TAG=${FROM_TAG:-latest} in .env, $DC up -d"
+    else
+        UNDO_RU="git checkout $FROM, $DC up -d --build"
+        UNDO_EN="git checkout $FROM, $DC up -d --build"
+    fi
+    if [ -n "$BACKUP_FILE" ]; then
+        msg "  Вернуть прежнее состояние целиком: $UNDO_RU, затем ops/restore.sh $BACKUP_FILE (бэкап, снятый перед обновлением)." \
+            "  To return to the previous state entirely: $UNDO_EN, then ops/restore.sh $BACKUP_FILE (the backup taken before the update)." >&2
+    else
+        msg "  Вернуть прежнее состояние целиком: $UNDO_RU, затем ops/restore.sh с бэкапом, снятым перед обновлением (самый свежий в каталоге бэкапов)." \
+            "  To return to the previous state entirely: $UNDO_EN, then ops/restore.sh with the backup taken before the update (the newest one in the backup directory)." >&2
+    fi
+}
 
 if [ "$GHCR" = "1" ]; then
     PREVIOUS_COMMIT="$(git rev-parse HEAD)"
@@ -350,6 +410,7 @@ NOW="$(git rev-parse --short HEAD)"
 # код мог уже стоять на выпуске, а .env отставать.
 SAME=0
 [ "$WAS" = "$NOW" ] && [ "$OLD_TAG" = "$NEW_TAG" ] && SAME=1
+if [ "$SAME" != "1" ] || [ "$RETRY" = "1" ]; then keep_undo; fi
 [ "$SAME" = "1" ] && msg "  версия та же ($NOW)" "  same version ($NOW)"
 
 # Без COMPOSE_FILE compose берет один compose.yml. Если панель стоит за caddy
@@ -373,25 +434,31 @@ if ! grep -q '^COMPOSE_FILE=' .env 2>/dev/null && [ -f compose.caddy.yml ]; then
     fi
 fi
 
-check_networks || exit 1
+check_networks || { undo_hint; exit 1; }
 if [ "$GHCR" = "1" ]; then
     msg "→ поднимаю $REF" "→ starting $REF"
-    dc_tag "$NEW_TAG" up -d --pull missing
+    set -- dc_tag "$NEW_TAG" up -d --pull missing
 else
     msg "→ собираю и поднимаю" "→ building and starting"
-    $DC up -d --build
+    # shellcheck disable=SC2086 # "sudo docker compose" - это три слова
+    set -- $DC up -d --build
+fi
+if ! "$@"; then
+    msg "✗ новая версия не запустилась, причина выше. Когда она устранена, запустите обновление еще раз." \
+        "✗ the new version did not start, the reason is above. Once it is fixed, run the update again." >&2
+    undo_hint
+    exit 1
 fi
 
 msg "→ жду ответа панели" "→ waiting for the panel to answer"
 i=0
 while [ $i -lt 90 ]; do
-    if $DC exec -T backend python -c \
-        "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health', timeout=3)" \
-        </dev/null >/dev/null 2>&1; then
+    if panel_answers; then
         echo ""
         $DC exec -T backend python -c \
             "import urllib.request; print(urllib.request.urlopen('http://localhost:8000/api/health').read().decode())" \
             </dev/null
+        rm -f "$UNDO"
         if [ "$SAME" = "1" ]; then
             msg "✓ версия прежняя ($NOW), панель отвечает" "✓ the version is unchanged ($NOW), the panel answers"
         elif [ "$WAS" = "$NOW" ]; then
@@ -407,25 +474,5 @@ done
 
 msg "✗ панель не ответила за три минуты. Журнал: $DC logs --tail=80 backend" \
     "✗ the panel did not answer within three minutes. Log: $DC logs --tail=80 backend" >&2
-# Миграции могли уже пройти: прежний код на новой схеме не поднимется, и
-# откат - это код, метка образов и база вместе. Сначала код и метка, потом
-# restore.sh: он перезапускает бэкенд, и новый перевел бы базу снова.
-if [ "$SAME" != "1" ]; then
-    if [ "$GHCR" = "1" ]; then
-        msg "  В .env уже новая метка образов: SEKVYR_IMAGE_TAG=$NEW_TAG (была ${OLD_TAG:-latest})." \
-            "  .env already has the new image tag: SEKVYR_IMAGE_TAG=$NEW_TAG (it was ${OLD_TAG:-latest})." >&2
-        UNDO_RU="git checkout --detach $WAS, SEKVYR_IMAGE_TAG=${OLD_TAG:-latest} в .env, $DC up -d"
-        UNDO_EN="git checkout --detach $WAS, SEKVYR_IMAGE_TAG=${OLD_TAG:-latest} in .env, $DC up -d"
-    else
-        UNDO_RU="git checkout $WAS, $DC up -d --build"
-        UNDO_EN="git checkout $WAS, $DC up -d --build"
-    fi
-    if [ -n "$BACKUP_FILE" ]; then
-        msg "  Вернуть прежнее состояние целиком: $UNDO_RU, затем ops/restore.sh $BACKUP_FILE (бэкап, снятый перед обновлением)." \
-            "  To return to the previous state entirely: $UNDO_EN, then ops/restore.sh $BACKUP_FILE (the backup taken before the update)." >&2
-    else
-        msg "  Вернуть прежнее состояние целиком: $UNDO_RU, затем ops/restore.sh с бэкапом, снятым перед обновлением (самый свежий в каталоге бэкапов)." \
-            "  To return to the previous state entirely: $UNDO_EN, then ops/restore.sh with the backup taken before the update (the newest one in the backup directory)." >&2
-    fi
-fi
+undo_hint
 exit 1

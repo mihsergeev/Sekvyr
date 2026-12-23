@@ -34,6 +34,8 @@ backups/
 # Локальный .env; шаблон остается
 .env
 .env.new
+.env.next
+.update-undo
 .env.local
 .env.*.local
 !.env.example

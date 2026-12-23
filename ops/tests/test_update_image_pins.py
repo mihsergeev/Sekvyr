@@ -13,7 +13,7 @@ UPDATE = Path(__file__).resolve().parents[1] / "update.sh"
 
 @unittest.skipUnless(os.name == "posix" and shutil.which("sh"), "POSIX shell required")
 class UpdateImagePinsTest(unittest.TestCase):
-    def run_update(self, backend, frontend, *, config_status=0, pull_status=42):
+    def run_update(self, backend, frontend, *, config_status=0, pull_status=42, backup_status=0):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "ops").mkdir()
@@ -21,7 +21,7 @@ class UpdateImagePinsTest(unittest.TestCase):
             (root / ".env").write_text("COMPOSE_FILE=compose.yml:compose.ghcr.yml\nSEKVYR_IMAGE_TAG=1.1.0\n")
             (root / "compose.yml").touch()
             backup = root / "ops/backup.sh"
-            backup.write_text("#!/bin/sh\nexit 0\n")
+            backup.write_text(f"#!/bin/sh\nexit {backup_status}\n")
             backup.chmod(0o755)
             git = root / "git"
             git.write_text('''#!/bin/sh
@@ -87,6 +87,76 @@ esac
         result, pulled = self.run_update("backend:1.2.0", "frontend:1.2.0", pull_status=0)
         self.assertTrue(pulled)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_missing_offsite_copy_warns_and_a_missing_backup_stops(self):
+        result, _ = self.run_update("backend:1.2.0", "frontend:1.2.0", pull_status=0, backup_status=74)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("did not reach the other machine", result.stderr)
+        result, _ = self.run_update("backend:1.2.0", "frontend:1.2.0", pull_status=0, backup_status=1)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("the update is cancelled", result.stderr)
+
+    @unittest.skipUnless(shutil.which("git"), "Git required")
+    def test_failed_start_names_the_way_back_on_every_attempt(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+
+            def git(*args):
+                return subprocess.check_output(["git", *args], cwd=root, text=True, stderr=subprocess.DEVNULL).strip()
+
+            git("init", "-b", "installed")
+            git("config", "user.email", "test@example.com")
+            git("config", "user.name", "Fixture")
+            (root / "ops").mkdir()
+            shutil.copyfile(UPDATE.with_name("check_compose_networks.py"), root / "ops/check_compose_networks.py")
+            (root / "compose.yml").write_text("services: {}\n")
+            backup = root / "ops/backup.sh"
+            backup.write_text('''#!/bin/sh
+n=$(($(cat backups 2>/dev/null || echo 0) + 1)); echo $n > backups
+echo "/backups/fixture-$n.sealed" > "$SEKVYR_BACKUP_RESULT"
+''')
+            backup.chmod(0o755)
+            git("add", "compose.yml", "ops")
+            git("commit", "-m", "installed version")
+            before = git("rev-parse", "--short", "HEAD")
+            git("tag", "v1.1.0")
+            git("commit", "--allow-empty", "-m", "release")
+            git("tag", "v1.2.0")
+            git("checkout", "--detach", "v1.1.0")
+            (root / ".env").write_text("COMPOSE_FILE=compose.yml:compose.ghcr.yml\nSEKVYR_IMAGE_TAG=1.1.0\n")
+            docker = root / "docker"
+            docker.write_text('''#!/bin/sh
+case "$*" in
+    'compose ps') exit 0;;
+    'compose config --format json') printf '%s\n' '{"services":{}}';;
+    'compose config backend frontend') printf 'services:\n  backend:\n    image: b:%s\n  frontend:\n    image: f:%s\n' "$SEKVYR_IMAGE_TAG" "$SEKVYR_IMAGE_TAG";;
+    'compose pull backend frontend') exit 0;;
+    'compose up -d --pull missing') echo 'port is already allocated' >&2; exit "$UP_STATUS";;
+    'compose exec -T backend python -c '*) exit "$UP_STATUS";;
+    *) exit 99;;
+esac
+''')
+            docker.chmod(0o755)
+            # The fixture repository is its own origin.
+            git("remote", "add", "origin", str(root))
+
+            def update(up_status):
+                return subprocess.run(
+                    ["sh", str(UPDATE), "v1.2.0"], cwd=root, text=True, capture_output=True, timeout=20,
+                    env={**os.environ, "PATH": f"{root}:{os.environ['PATH']}", "SEKVYR_APP": str(root),
+                         "SEKVYR_LANG": "en", "UP_STATUS": str(up_status)})
+
+            for attempt in (1, 2):
+                with self.subTest(attempt=attempt):
+                    result = update(1)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("the new version did not start", result.stderr)
+                    self.assertIn(f"git checkout --detach {before}, SEKVYR_IMAGE_TAG=1.1.0 in .env", result.stderr)
+                    # The backup from before the migrations, not a later one.
+                    self.assertIn("ops/restore.sh /backups/fixture-1.sealed", result.stderr)
+            result = update(0)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertFalse((root / ".update-undo").exists())
 
     @unittest.skipUnless(shutil.which("git"), "Git required")
     def test_new_checkout_cannot_replace_the_preflighted_images(self):

@@ -92,10 +92,8 @@ if docker compose ps >/dev/null 2>&1; then DC="docker compose"
 elif sudo -n docker compose ps >/dev/null 2>&1; then DC="sudo docker compose"
 else msg "docker compose недоступен из-под $(id -un)" "docker compose is not available to $(id -un)" >&2; exit 1; fi
 
-DB_USER="$(grep -E '^SEKVYR_DB_USER=' .env 2>/dev/null | cut -d= -f2-)"
-DB_NAME="$(grep -E '^SEKVYR_DB_NAME=' .env 2>/dev/null | cut -d= -f2-)"
-[ -n "$DB_USER" ] || DB_USER=sekvyr
-[ -n "$DB_NAME" ] || DB_NAME=sekvyr
+DB_USER="$(setting SEKVYR_DB_USER sekvyr)"
+DB_NAME="$(setting SEKVYR_DB_NAME sekvyr)"
 
 msg "Восстановить базу «$DB_NAME» из $FILE?" "Restore the database \"$DB_NAME\" from $FILE?"
 msg "Текущее содержимое будет затёрто. Введите имя базы для подтверждения: " \
@@ -104,7 +102,41 @@ read -r answer || true
 [ "$answer" = "$DB_NAME" ] || { msg "не подтверждено — выходим" "not confirmed, exiting"; exit 1; }
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/sekvyr-restore.XXXXXXXXXX")"
-trap 'rm -rf "$WORK"' EXIT INT TERM
+# Обрыв сеанса (HUP), Ctrl-C и TERM - это выход, а не продолжение: раньше после
+# Ctrl-C скрипт шел дальше уже без своих файлов, а обрыв ssh оставлял бэкенд
+# остановленным и открытый дамп в /tmp. Незавершенная заливка откатывается сама:
+# вся она - одна транзакция. Писать может быть уже некуда, поэтому вывод команд
+# уборки закрыт, а отказ msg ничего не меняет.
+BACKEND_STOPPED=0
+ECHO_OFF=0
+cleanup() {
+    _rc=$?
+    trap - EXIT
+    trap '' HUP INT TERM
+    [ "$ECHO_OFF" = "0" ] || stty echo 2>/dev/null || true
+    rm -rf "$WORK"
+    if [ "$BACKEND_STOPPED" = "1" ]; then
+        # Прерванная остановка доходит до конца и без нас: start, поданный в
+        # это время, видел живой контейнер, а тот следом завершался.
+        $DC stop backend >/dev/null 2>&1 </dev/null || true
+        $DC start backend >/dev/null 2>&1 </dev/null || $DC up -d backend >/dev/null 2>&1 </dev/null || true
+    fi
+    exit "$_rc"
+}
+interrupted() {
+    trap '' HUP INT TERM
+    if [ "$BACKEND_STOPPED" = "1" ]; then
+        msg "✗ прервано, поднимаю бэкенд. Если заливка не успела завершиться, база осталась прежней. Страховочный дамп: $SAFETY" \
+            "✗ interrupted, starting the backend. If the load did not finish, the database is as it was. Safety dump: $SAFETY" >&2 2>/dev/null || true
+    else
+        msg "✗ прервано, база не изменена" "✗ interrupted, the database was not changed" >&2 2>/dev/null || true
+    fi
+    exit "$1"
+}
+trap cleanup EXIT
+trap 'interrupted 129' HUP
+trap 'interrupted 130' INT
+trap 'interrupted 143' TERM
 
 # --- распечатываем, если файл запечатан ------------------------------------
 if head -c 15 "$FILE" | grep -q '^SEKVYR-SEALED'; then
@@ -125,11 +157,13 @@ print('$FROM_LABEL', head.get('created', '?'), file=sys.stderr)
     }
     ask_password() {
         msg "Пароль файла: " "File password: " | tr -d '\n'
+        ECHO_OFF=1
         stty -echo 2>/dev/null || true
         # без "|| true" пароль, поданный в stdin без перевода строки в конце,
         # молча обрывал скрипт: read возвращает ошибку, а set -e выходит
         read -r PASSWORD || true
         stty echo 2>/dev/null || true
+        ECHO_OFF=0
         echo ""
     }
     PASSWORD="$(read_host_state "$PASS_FILE")" || PASSWORD=''
@@ -213,6 +247,7 @@ done
 # Бэкенд на время заливки останавливаем: миграции и живые запросы к базе,
 # которую сейчас пересоздают, дают ошибки, которые потом долго объясняют.
 msg "→ останавливаю бэкенд" "→ stopping the backend"
+BACKEND_STOPPED=1
 $DC stop backend >/dev/null
 
 msg "→ заливаю дамп" "→ loading the dump"
@@ -229,8 +264,7 @@ if ! { printf 'BEGIN;\nDROP SCHEMA public CASCADE;\nCREATE SCHEMA public;\n' &&
     ! grep -Fxq SEKVYR_RESTORE_COMMITTED "$WORK/restore.out"; then
     msg "✗ не удалось подтвердить восстановление. Проверьте состояние базы. Страховочный дамп: $SAFETY" \
         "✗ could not confirm the restore. Check the database state. Safety dump: $SAFETY" >&2
-    $DC start backend >/dev/null 2>&1 || $DC up -d backend >/dev/null
-    exit 1
+    exit 1 # бэкенд поднимает cleanup
 fi
 
 # Сначала start: тот же контейнер, что работал. up -d - только если его нет
@@ -238,6 +272,7 @@ fi
 # compose.yml пересобрал бы бэкенд из исходников.
 msg "→ поднимаю бэкенд" "→ starting the backend"
 $DC start backend >/dev/null 2>&1 || $DC up -d backend >/dev/null
+BACKEND_STOPPED=0
 
 i=0
 while [ $i -lt 60 ]; do

@@ -21,6 +21,9 @@
 # Пароль шифрования лежит в <установка>/secret/backup.pass. Если файла нет,
 # скрипт создает его сам: пароль нужно сохранить там же, где доли
 # корневого ключа. Без него бэкап не открыть - ни вам, ни кому-либо еще.
+#
+# Код возврата: 0 - бэкап снят (и копия отправлена, если она настроена),
+# 74 - снят, но копия не уехала, 75 - уже идет другой бэкап, 1 - не снят.
 set -eu
 # Все, что скрипт создает сам (.part дампа, файлы ошибок, каталог бэкапов),
 # закрыто с рождения. Под umask cron (022) файл дампа до chmod 600 в конце
@@ -67,19 +70,6 @@ if { [ -e "$APP/.env" ] && [ ! -r "$APP/.env" ]; } \
     exit 1
 fi
 
-# Настройка из окружения, а если там пусто - строка из .env панели. .env не
-# исполняется: значение берется как есть, без подстановок.
-setting() {
-    _v="$(printenv "$1" 2>/dev/null || true)"
-    if [ -z "$_v" ] && [ -r "$APP/.env" ]; then
-        # Комментарий в конце строки (KEEP=14  # две недели) отрезаем, как это
-        # делает compose: иначе "14  # ..." не было числом, и ротация молча
-        # выключалась.
-        _v="$(grep -m1 "^$1=" "$APP/.env" | cut -d= -f2- | sed -e 's/[[:space:]]#.*$//' \
-            -e 's/[[:space:]]*$//' -e "s/^['\"]//" -e "s/['\"]\$//")"
-    fi
-    printf '%s' "${_v:-$2}"
-}
 DEST="$(setting SEKVYR_BACKUP_DIR "$APP/backups")"
 KEEP="$(setting SEKVYR_BACKUP_KEEP 14)"
 OFFSITE="$(setting SEKVYR_BACKUP_OFFSITE "")"
@@ -176,10 +166,8 @@ if [ ! -s "$PASS_FILE" ]; then
 fi
 
 # --- дамп ------------------------------------------------------------------
-DB_USER="$(grep -E '^SEKVYR_DB_USER=' .env 2>/dev/null | cut -d= -f2-)"
-DB_NAME="$(grep -E '^SEKVYR_DB_NAME=' .env 2>/dev/null | cut -d= -f2-)"
-[ -n "$DB_USER" ] || DB_USER=sekvyr
-[ -n "$DB_NAME" ] || DB_NAME=sekvyr
+DB_USER="$(setting SEKVYR_DB_USER sekvyr)"
+DB_NAME="$(setting SEKVYR_DB_NAME sekvyr)"
 
 # Дамп шифруется на лету: открытый файл не должен лежать на диске даже секунду.
 # Шифрует python напрямую, мимо entrypoint образа: тот пишет в stdout (строка
@@ -243,6 +231,12 @@ case "$KEEP" in
         done ;;
 esac
 
+# update.sh спрашивает, какой файл снят: его имя нужно в подсказке об откате.
+# Говорим до отправки копии: файл уже готов, даже если копия не уедет.
+if [ -n "${SEKVYR_BACKUP_RESULT:-}" ]; then
+    printf '%s\n' "$DEST/$NAME" > "$SEKVYR_BACKUP_RESULT" || true
+fi
+
 # --- офсайт ----------------------------------------------------------------
 # Копия на другой машине: пожар, шифровальщик и "удалили не тот сервер" бьют по
 # всему хосту сразу, и бэкап рядом с базой от них не спасает.
@@ -261,14 +255,18 @@ if [ -n "$OFFSITE" ]; then
             "$DEST"/sekvyr-*.sql.sealed "$OFFSITE/" >/dev/null 2>"$DEST/.rsync.err"; then
         why="$(head -n 1 "$DEST/.rsync.err" | cut -c1-200)"
         rm -f "$DEST/.rsync.err"
-        fail "$(msg "копия не уехала на $OFFSITE: $why" "the copy did not reach $OFFSITE: $why")"
+        why="$(msg "копия не уехала на $OFFSITE: $why" "the copy did not reach $OFFSITE: $why")"
+        echo "✗ $why" >&2
+        notify "$(msg "🔥 Sekvyr: бэкап снят, но $why" "🔥 Sekvyr: the backup was taken, but $why")"
+        mark false "$NAME" "$SIZE" "$why" || true
+        msg "  Сам бэкап готов: $DEST/$NAME ($SIZE байт)" "  The backup itself is ready: $DEST/$NAME ($SIZE bytes)" >&2
+        # 74 (EX_IOERR), а не 1: бэкап есть, нет только копии. Обновление по
+        # этому коду предупреждает и продолжает, недоступная чужая машина не
+        # должна его запрещать.
+        exit 74
     fi
     rm -f "$DEST/.rsync.err"
 fi
 
 mark true "$NAME" "$SIZE" ""
-# update.sh спрашивает, какой файл снят: его имя нужно в подсказке об откате.
-if [ -n "${SEKVYR_BACKUP_RESULT:-}" ]; then
-    printf '%s\n' "$DEST/$NAME" > "$SEKVYR_BACKUP_RESULT" || true
-fi
 msg "✓ $DEST/$NAME ($SIZE байт)" "✓ $DEST/$NAME ($SIZE bytes)"

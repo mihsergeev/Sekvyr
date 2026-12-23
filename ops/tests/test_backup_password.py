@@ -1,10 +1,13 @@
 """Check backup initialization through the same script used by cron."""
 
+import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import tempfile
+import time
 import unittest
 
 
@@ -15,12 +18,13 @@ FIXTURE_PASSWORD = "synthetic-backup-test-material"
 
 @unittest.skipUnless(os.name == "posix" and shutil.which("sh"), "POSIX shell required")
 class BackupPasswordTest(unittest.TestCase):
-    def run_backup(self, root, openssl, docker=None):
+    def run_backup(self, root, openssl, docker=None, *, settings="", offsite="", rsync="exit 99"):
         (root / "compose.yml").touch()
-        (root / ".env").write_text("SEKVYR_LANG=en\n")
+        (root / ".env").write_text("SEKVYR_LANG=en\n" + settings)
         for name, script in {
             "openssl": openssl,
             "chown": "exit 0",
+            "rsync": rsync,
             "docker": docker or '''case "$*" in
     'compose ps') exit 0;;
     'compose exec -T db pg_dump '*) printf 'fixture dump';;
@@ -37,7 +41,8 @@ esac''',
         return subprocess.run(
             ["sh", str(BACKUP)], cwd=root, capture_output=True, text=True, timeout=10,
             env={**os.environ, "SEKVYR_APP": str(root), "SEKVYR_LANG": "en",
-                 "SEKVYR_BACKUP_DIR": str(root / "backups"), "SEKVYR_BACKUP_OFFSITE": "",
+                 "SEKVYR_BACKUP_DIR": str(root / "backups"), "SEKVYR_BACKUP_OFFSITE": offsite,
+                 "SEKVYR_BACKUP_RESULT": str(root / "result"),
                  "PATH": f"{root}:{os.environ['PATH']}"},
         )
 
@@ -74,6 +79,79 @@ esac'''
             result = self.run_backup(root, f"echo {FIXTURE_PASSWORD}", docker)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(len(list((root / "backups").glob("*.sql.sealed"))), 1)
+
+    def test_missing_offsite_copy_is_not_a_missing_backup(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            result = self.run_backup(root, f"echo {FIXTURE_PASSWORD}", offsite="backup@backup.example.invalid:/srv",
+                                     rsync="echo 'Permission denied (publickey).' >&2; exit 255")
+            self.assertEqual(result.returncode, 74, result.stdout + result.stderr)
+            sealed, = (root / "backups").glob("*.sql.sealed")
+            self.assertEqual((root / "result").read_text().strip(), str(sealed))
+            mark = json.loads((root / "data/backup.json").read_text())
+            self.assertFalse(mark["ok"])
+            self.assertEqual(mark["size"], 8192)
+            self.assertIn("Permission denied", mark["detail"])
+
+    def test_database_names_are_read_as_compose_reads_them(self):
+        docker = '''case "$*" in
+    'compose ps') exit 0;;
+    'compose exec -T db pg_dump -U panel_user -d panel_db --clean --if-exists') printf 'fixture dump';;
+    'compose exec -T db pg_dump '*) echo "wrong name: $*" >&2; exit 1;;
+    'compose run --rm --no-deps -T --entrypoint python backend -m app.cli seal '*)
+        cat >/dev/null
+        head -c 8192 /dev/zero;;
+esac'''
+        with tempfile.TemporaryDirectory() as directory:
+            result = self.run_backup(Path(directory), f"echo {FIXTURE_PASSWORD}", docker,
+                                     settings="SEKVYR_DB_USER='panel_user'\nSEKVYR_DB_NAME=\"panel_db\"  # ours\n")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_interrupted_restore_cleans_up_and_starts_the_backend(self):
+        dump = "-- fixture\n-- PostgreSQL database dump complete\n"
+        for name, number in (("HUP", signal.SIGHUP), ("INT", signal.SIGINT), ("TERM", signal.SIGTERM)):
+            for stage in ("safety", "stop", "load"):
+                with self.subTest(signal=name, stage=stage), tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    (root / "compose.yml").touch()
+                    (root / ".env").write_text("SEKVYR_DB_NAME=\"panel_db\"\n")
+                    (root / "tmp").mkdir()
+                    (root / "fixture.sql").write_text(dump)
+                    docker = root / "docker"
+                    docker.write_text(f'''#!/bin/sh
+echo "$*" >> calls
+case "$*" in
+    'compose exec -T db pg_dump '*) [ {stage} = safety ] && {{ touch reached; sleep 3; }}; printf 'fixture dump';;
+    'compose stop backend') [ {stage} != stop ] || [ -e reached ] || {{ touch reached; sleep 3; }};;
+    'compose exec -T db psql '*) touch reached; sleep 3; cat >/dev/null;;
+esac
+''')
+                    docker.chmod(0o755)
+                    with open(root / "output", "w") as output:
+                        process = subprocess.Popen(
+                            ["sh", str(RESTORE), str(root / "fixture.sql")], cwd=root, stdin=subprocess.PIPE, text=True,
+                            stdout=output, stderr=output, start_new_session=True,
+                            env={**os.environ, "SEKVYR_APP": str(root), "SEKVYR_LANG": "en", "TMPDIR": str(root / "tmp"),
+                                 "PATH": f"{root}:{os.environ['PATH']}"})
+                        process.stdin.write("panel_db\n")
+                        process.stdin.close()
+                        deadline = time.monotonic() + 10
+                        while not (root / "reached").exists() and time.monotonic() < deadline:
+                            time.sleep(0.05)
+                        self.assertTrue((root / "reached").exists())
+                        # A closed terminal and Ctrl-C reach the whole group.
+                        os.killpg(process.pid, number)
+                        code = process.wait(timeout=20)
+                    text = (root / "output").read_text()
+                    self.assertEqual(code, 128 + number, text)
+                    self.assertIn("interrupted", text)
+                    self.assertEqual(list((root / "tmp").iterdir()), [])
+                    calls = (root / "calls").read_text().splitlines()
+                    if stage != "safety":
+                        # An interrupted stop still finishes in the daemon: start has to come after it.
+                        self.assertEqual(calls[-2:], ["compose stop backend", "compose start backend"])
+                    else:
+                        self.assertNotIn("compose stop backend", calls)
 
     def test_failed_generator_leaves_no_password_or_completed_backup(self):
         with tempfile.TemporaryDirectory() as directory:
