@@ -111,6 +111,7 @@ spec:
   suspend: false
   rollout: {enabled: false, deployments: []}</pre>
 <p>Применяйте эти документы отдельно: UID Store еще не существует до CREATE. Проверяйте <code>observedGeneration</code>, <code>observedStoreUID/Generation</code>, свежие <code>lastAttemptTime == lastSuccessfulSyncTime</code> и DataCurrent. Для Plain <code>WitnessReady=Unknown / NotApplicablePlain</code>, checkpoint отсутствует. Только после этого запускайте потребителя envFrom; volume reload должен читать каталог целиком без subPath и не смешивать поколения.</p>
+<p>С панелью 1.2.5 или новее оператор запрашивает <code>pathPrefix</code> и получает все ключи этой папки. При <code>selection.mode: Keys</code> каждый ключ берется по точным пути и имени. При <code>All</code> одинаковые имена из нескольких папок дают одно значение: из последней папки в порядке путей. Со старой панелью ключ, скрытый одноименным ключом из другой папки, дает <code>SourceIncomplete</code>, а не удаление. На такой панели выдавайте машине только папку привязки.</p>
 
 <h2>5. Независимый bootstrap E2E2 и read wraps</h2>
 <ol>
@@ -132,6 +133,7 @@ spec:
 /secure/sekvyr-provision genesis --work-dir /secure/provision \
   --input genesis-request.json --output genesis</pre>
 <p>Выходы: record.json, records.json и registration.json. Genesis проходит Sign → Replay. Независимо подтвердите original admin public key, log ID, genesis hash и minimum cursor; сохраните reviewed-registration.json отдельно от сервера. Для нового log floor может указывать genesis sequence 0, но runtime trust потребует положительный snapshot. Зафиксируйте каждый последующий floor по отдельному проверенному receipt; никогда не снижайте его по ответу панели.</p>
+<p>Задайте <code>retain_seconds</code> шлюза на весь планируемый срок жизни журнала. Срок считается для каждой записи, поэтому первой истекает genesis и останавливает журнал. Первая запись нового журнала отклоняется с <code>RetentionTooShort</code>, если значение меньше 86400 секунд. Предупреждение и продление описаны в разделе <a href="operations.ru.html">о сроке хранения журнала</a>.</p>
 <p>Отдельно разверните рассмотренные gateway/storage и witness с TLS/mTLS и собственными service identities. Operator не получает upstream S3 credential или admin key. Actual initialization CLI:</p>
 <pre>/secure/sekvyr-witness canonical-init \
   --config /secure/canonical-witness.json \

@@ -111,6 +111,7 @@ spec:
   suspend: false
   rollout: {enabled: false, deployments: []}</pre>
 <p>Submit the documents separately: Store UID does not exist before CREATE. Check observedGeneration, observedStoreUID/Generation, fresh lastAttemptTime == lastSuccessfulSyncTime and DataCurrent. Plain uses <code>WitnessReady=Unknown / NotApplicablePlain</code>, without a checkpoint. Start envFrom consumers only after verification. Volume readers must avoid subPath and read one projection generation consistently.</p>
+<p>With panel 1.2.5 or later the operator asks for <code>pathPrefix</code> and gets every key of that folder. With <code>selection.mode: Keys</code> each key is taken by its exact path and name. With <code>All</code>, equal names in several folders give one value, from the last folder in path order. With an older panel, a key hidden by an equal name in another folder gives <code>SourceIncomplete</code> instead of a deletion. On such a panel give the machine only the folder of the binding.</p>
 
 <h2>5. Independent E2E2 bootstrap and read wraps</h2>
 <ol>
@@ -132,6 +133,7 @@ spec:
 /secure/sekvyr-provision genesis --work-dir /secure/provision \
   --input genesis-request.json --output genesis</pre>
 <p>Outputs are record.json, records.json and registration.json. Genesis passes Sign → Replay. Independently verify the original admin public key, log ID, genesis hash and minimum cursor; preserve reviewed-registration.json separately from the server. A new log may pin genesis sequence 0, but runtime trust requires a positive snapshot. Raise floors only using separately verified receipts, never lower them based on panel responses.</p>
+<p>Choose <code>retain_seconds</code> of the gateway as the whole planned lifetime of this journal. The term is counted for each record, so the genesis record expires first and stops the journal. The first record of a new journal is refused with <code>RetentionTooShort</code> below 86400 seconds. See <a href="operations.en.html">journal retention</a> for the warning and extension.</p>
 <p>Separately provision reviewed gateway/storage and witnesses with TLS/mTLS and distinct service identities. The operator receives no upstream S3 credential or admin key. Actual initialization CLI:</p>
 <pre>/secure/sekvyr-witness canonical-init \
   --config /secure/canonical-witness.json \
