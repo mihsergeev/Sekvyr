@@ -3,9 +3,11 @@
 package provision
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"time"
 
 	"github.com/mihsergeev/Sekvyr/operator/internal/e2e2"
@@ -128,6 +130,39 @@ func decodeFile(f files, path string, out any, max int) error {
 		return ErrInvalid
 	}
 	return nil
+}
+
+// decodeRecords reads the exported chain record by record. The strict JSON bounds
+// are meant for one signed object, while a valid journal holds up to MaxRecords.
+func decodeRecords(f files, path string) ([]journal.Record, error) {
+	b, err := f.ReadFile(path, MaxInputBytes)
+	if err != nil {
+		return nil, ErrFiles
+	}
+	defer clear(b)
+	d := json.NewDecoder(bytes.NewReader(b))
+	if start, err := d.Token(); err != nil || start != json.Delim('[') {
+		return nil, ErrInvalid
+	}
+	var records []journal.Record
+	for d.More() {
+		var raw json.RawMessage
+		if len(records) == journal.MaxRecords || d.Decode(&raw) != nil {
+			return nil, ErrInvalid
+		}
+		record, err := journal.DecodeRecord(raw)
+		if err != nil {
+			return nil, ErrInvalid
+		}
+		records = append(records, record)
+	}
+	if end, err := d.Token(); err != nil || end != json.Delim(']') {
+		return nil, ErrInvalid
+	}
+	if _, err := d.Token(); err != io.EOF {
+		return nil, ErrInvalid
+	}
+	return records, nil
 }
 
 // Run validates and prepares everything before exclusively creating output.

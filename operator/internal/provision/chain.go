@@ -15,9 +15,14 @@ type replayed struct {
 
 func replay(f files, c ChainFiles) (replayed, error) {
 	var out replayed
-	if decodeFile(f, c.RegistrationFile, &out.registration, 16<<10) != nil || decodeFile(f, c.RecordsFile, &out.records, MaxInputBytes) != nil {
+	if decodeFile(f, c.RegistrationFile, &out.registration, 16<<10) != nil {
 		return out, ErrInvalid
 	}
+	records, err := decodeRecords(f, c.RecordsFile)
+	if err != nil {
+		return out, ErrInvalid
+	}
+	out.records = records
 	if len(out.records) < 1 || len(out.records) > journal.MaxRecords {
 		return out, ErrInvalid
 	}
