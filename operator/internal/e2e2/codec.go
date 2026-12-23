@@ -23,6 +23,8 @@ const (
 	MaxEntries            = 1024
 	MaxParents            = 16
 	MaxDepth              = 16
+	maxNodes              = 16384
+	maxItems              = 4096
 )
 
 // Error exposes a fixed reason only, never input, values, keys or upstream bodies.
@@ -70,6 +72,17 @@ func Counter(raw string, allowZero bool) (uint64, error) {
 // Typed protocol decoders additionally enforce exact known shape and semantics.
 func Canonical(raw []byte, max int) ([]byte, error) {
 	value, err := parse(raw, max)
+	if err != nil {
+		return nil, err
+	}
+	return emit(nil, value), nil
+}
+
+// CanonicalWide applies the same profile to a response that is not a signed
+// protocol object and may hold a longer list than any of them. Only the node and
+// list bounds differ; the caller supplies its own.
+func CanonicalWide(raw []byte, max, nodes, items int) ([]byte, error) {
+	value, err := parseWithin(raw, max, nodes, items)
 	if err != nil {
 		return nil, err
 	}
@@ -179,7 +192,9 @@ func structFields(t reflect.Type, fields map[string]reflect.StructField) bool {
 	return true
 }
 
-func parse(raw []byte, max int) (any, error) {
+func parse(raw []byte, max int) (any, error) { return parseWithin(raw, max, maxNodes, maxItems) }
+
+func parseWithin(raw []byte, max, nodeLimit, itemLimit int) (any, error) {
 	if max <= 0 || len(raw) == 0 || len(raw) > max || !utf8.Valid(raw) || bytes.HasPrefix(raw, []byte{0xef, 0xbb, 0xbf}) {
 		return nil, fail("InvalidJSON")
 	}
@@ -192,7 +207,7 @@ func parse(raw []byte, max int) (any, error) {
 	var read func(int) (any, error)
 	read = func(depth int) (any, error) {
 		nodes++
-		if depth > MaxDepth || nodes > 16384 {
+		if depth > MaxDepth || nodes > nodeLimit {
 			return nil, fail("InvalidJSON")
 		}
 		token, err := decoder.Token()
@@ -244,7 +259,7 @@ func parse(raw []byte, max int) (any, error) {
 		case '[':
 			array := make([]any, 0)
 			for decoder.More() {
-				if len(array) >= 4096 {
+				if len(array) >= itemLimit {
 					return nil, fail("InvalidJSON")
 				}
 				v, err := read(depth + 1)

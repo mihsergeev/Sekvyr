@@ -51,6 +51,7 @@ func (r *Runtime) fencedWriter(ctx context.Context, trust verification.Trust) (c
 		closeStorage()
 		return nil, nil, nil, fail("HAProfileInvalid")
 	}
+	ledger.UseCache(&r.journalCache)
 	current, err := ledger.ReadCurrent(ctx, h.Journal.LogID, h.Journal.MinimumCursor)
 	if err != nil {
 		closeStorage()

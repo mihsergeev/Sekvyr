@@ -26,7 +26,12 @@ const maxResponseBytes = 32 << 10
 
 // Error carries a stable public reason. Upstream bodies, URLs, tokens and
 // underlying transport errors must never become condition messages or logs.
-type Error struct{ Reason string }
+type Error struct {
+	Reason string
+	// Detail names the key at fault by folder and name, or a limit. It never
+	// holds a value and is not part of Error(), so it stays out of logs.
+	Detail string
+}
 
 func (e *Error) Error() string        { return "panel authentication: " + e.Reason }
 func (e *Error) SourceReason() string { return e.Reason }

@@ -9,6 +9,7 @@ import (
 
 	api "github.com/mihsergeev/Sekvyr/operator/api/v1alpha1"
 	"github.com/mihsergeev/Sekvyr/operator/internal/installation"
+	"github.com/mihsergeev/Sekvyr/operator/internal/journal"
 	"github.com/mihsergeev/Sekvyr/operator/internal/syncer"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -29,6 +30,32 @@ type Reconciler struct {
 	Namespace      string
 	ServiceAccount string
 	Synchronizer   *syncer.Runtime
+}
+
+const dataMessage = "Only a complete currently authorized snapshot may update the target."
+
+// withDetail adds the public key description of a failed synchronization. The CRD
+// limits a message to 1024 characters.
+func withDetail(status api.ResourceStatus, detail string) api.ResourceStatus {
+	if detail == "" {
+		return status
+	}
+	if c := meta.FindStatusCondition(status.Conditions, "DataCurrent"); c != nil {
+		message := []rune(dataMessage + " Cause: " + detail + ".")
+		if len(message) > 1024 {
+			message = message[:1024]
+		}
+		c.Message = string(message)
+	}
+	return status
+}
+
+// retentionEnd is set while a current result is close to the end of journal retention.
+func retentionEnd(result *syncer.Result, now time.Time) time.Time {
+	if result == nil || result.Plain || result.JournalRetainedUntil.After(now.Add(journal.RetentionWarning)) {
+		return time.Time{}
+	}
+	return result.JournalRetainedUntil
 }
 
 func syncStatus(previous api.ResourceStatus, generation int64, result *syncer.Result, reason string, rollout bool, modes ...string) api.ResourceStatus {
@@ -58,6 +85,10 @@ func syncStatus(previous api.ResourceStatus, generation int64, result *syncer.Re
 		witnessReason = "NotApplicablePlain"
 		witnessMessage = "Plain values are authenticated by the pinned panel origin; no witness or cryptographic checkpoint is claimed."
 		status.LastVerifiedCheckpoint = nil
+	}
+	if until := retentionEnd(result, now.Time); !until.IsZero() {
+		witnessReason = "JournalRetentionExpiring"
+		witnessMessage += " The canonical journal stops at " + until.UTC().Format(time.RFC3339) + ", when the retention of its oldest record ends. Extend Object Lock retention of all record versions before that."
 	}
 	switch reason {
 	case "Suspended", "Deleting":
@@ -90,7 +121,7 @@ func syncStatus(previous api.ResourceStatus, generation int64, result *syncer.Re
 	} else if good && rollout {
 		readyReason = rolloutReason
 	}
-	for _, c := range []metav1.Condition{{Type: "Ready", Status: ready, Reason: readyReason, Message: "Readiness combines current verified data and any requested workload rollout."}, {Type: "DataCurrent", Status: current, Reason: reason, Message: "Only a complete currently authorized snapshot may update the target."}, {Type: "BootstrapReady", Status: bootstrap, Reason: reason, Message: "Administrative bootstrap and ownership are validated before fetching."}, {Type: "WitnessReady", Status: witness, Reason: witnessReason, Message: witnessMessage}, {Type: "RolloutReady", Status: rolloutState, Reason: rolloutReason, Message: "Optional Deployment rollout has separate authorization and progress checks."}} {
+	for _, c := range []metav1.Condition{{Type: "Ready", Status: ready, Reason: readyReason, Message: "Readiness combines current verified data and any requested workload rollout."}, {Type: "DataCurrent", Status: current, Reason: reason, Message: dataMessage}, {Type: "BootstrapReady", Status: bootstrap, Reason: reason, Message: "Administrative bootstrap and ownership are validated before fetching."}, {Type: "WitnessReady", Status: witness, Reason: witnessReason, Message: witnessMessage}, {Type: "RolloutReady", Status: rolloutState, Reason: rolloutReason, Message: "Optional Deployment rollout has separate authorization and progress checks."}} {
 		c.ObservedGeneration = generation
 		meta.SetStatusCondition(&status.Conditions, c)
 	}
@@ -191,7 +222,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	reason := "VerificationNotImplemented"
 	var synchronized *syncer.Result
-	syncMode := ""
+	syncMode, detail := "", ""
 	var observedStoreUID string
 	var observedStoreGeneration int64
 	if !secret.DeletionTimestamp.IsZero() {
@@ -215,7 +246,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 				observedStoreUID, observedStoreGeneration = string(store.UID), store.Generation
 				result, err := r.Synchronizer.Sync(ctx, &secret, store, *binding, func(ctx context.Context) error { return r.stillAuthorized(ctx, &secret, store, *binding) })
 				if err != nil {
-					reason = syncer.Reason(err)
+					reason, detail = syncer.Reason(err), syncer.Detail(err)
 				} else {
 					synchronized = &result
 				}
@@ -225,7 +256,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	before := secret.DeepCopy()
 	secret.Status = scaffoldStatus(before.Status, secret.Generation, reason)
 	if r.Synchronizer != nil {
-		status := syncStatus(before.Status, secret.Generation, synchronized, reason, secret.Spec.Rollout.Enabled, syncMode)
+		status := withDetail(syncStatus(before.Status, secret.Generation, synchronized, reason, secret.Spec.Rollout.Enabled, syncMode), detail)
 		status.ObservedStoreUID, status.ObservedStoreGeneration = observedStoreUID, observedStoreGeneration
 		secret.Status = status
 	}

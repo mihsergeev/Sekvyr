@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	api "github.com/mihsergeev/Sekvyr/operator/api/v1alpha1"
 	"github.com/mihsergeev/Sekvyr/operator/internal/installation"
+	"github.com/mihsergeev/Sekvyr/operator/internal/panelauth"
 	"github.com/mihsergeev/Sekvyr/operator/internal/rollout"
 	"github.com/mihsergeev/Sekvyr/operator/internal/verification"
 	"github.com/mihsergeev/Sekvyr/operator/internal/witness"
@@ -38,6 +39,8 @@ type Result struct {
 	RolloutGuard  rollout.Guard
 	RolloutReason string
 	Rollout       *rollout.Result
+	// Zero outside the HA profile.
+	JournalRetainedUntil time.Time
 }
 type Engine struct {
 	Config          installation.Config
@@ -367,13 +370,7 @@ func (e Engine) applySnapshot(ctx context.Context, cr *api.SekvyrSecret, store *
 			return result, fail("StateAmbiguous")
 		}
 		// Finalize ownership of the Secret already created under authorization.
-		bound, bindErr := e.state().update(ctx, key, expected, nil, func(r *Record) error {
-			if r.TargetUID != "" && r.TargetUID != uid {
-				return fail("StateAmbiguous")
-			}
-			r.TargetUID = uid
-			return nil
-		})
+		bound, bindErr := e.bindTarget(ctx, key, expected, uid)
 		if bindErr != nil {
 			return result, fail("StateAmbiguous")
 		}
@@ -395,14 +392,59 @@ func (e Engine) applySnapshot(ctx context.Context, cr *api.SekvyrSecret, store *
 	return Result{Plain: plain, Head: head, Revision: revision, Changed: true, TargetUID: string(target.UID), RolloutGuard: guard, RolloutReason: rolloutReason}, nil
 }
 
+const bindTimeout = 10 * time.Second
+
+// bindTarget records the UID of a Secret this process has just created. Losing it
+// leaves the binding in StateAmbiguous until an administrator recovers it, so an
+// orderly shutdown or a temporary API failure must not interrupt this one write.
+// Only a process that dies before the write is still ambiguous: the UID is known
+// from the create response alone and is never taken from an existing Secret.
+func (e Engine) bindTarget(parent context.Context, key string, expected Record, uid string) (Record, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), bindTimeout)
+	defer cancel()
+	for wait := 100 * time.Millisecond; ; wait *= 2 {
+		bound, err := e.state().update(ctx, key, expected, nil, func(r *Record) error {
+			if r.TargetUID != "" && r.TargetUID != uid {
+				return fail("StateAmbiguous")
+			}
+			r.TargetUID = uid
+			return nil
+		})
+		switch Reason(err) {
+		case "StateUnavailable", "StateWriteFailed", "StateConflict":
+		default:
+			return bound, err
+		}
+		select {
+		case <-ctx.Done():
+			return bound, err
+		case <-time.After(wait):
+		}
+	}
+}
+
+func failKey(reason, path, name string) error {
+	return &Error{Reason: reason, Detail: panelauth.KeyDetail(path, name)}
+}
+
 type selectableValue interface {
 	Path() string
 	Name() string
 	Data() []byte
 }
 
+// selectData drops the key description: E2E2 hides names and folders from the
+// panel, and a decrypted name must not appear in a status message.
 func selectData(values []verification.Value, b api.Binding) (map[string][]byte, error) {
-	return selectValues(values, b)
+	data, err := selectValues(values, b)
+	if err != nil {
+		return nil, fail(Reason(err))
+	}
+	return data, nil
+}
+
+func within(path, prefix string) bool {
+	return prefix == "/" || path == prefix || strings.HasPrefix(path, prefix+"/")
 }
 
 func selectValues[V selectableValue](values []V, b api.Binding) (map[string][]byte, error) {
@@ -410,33 +452,30 @@ func selectValues[V selectableValue](values []V, b api.Binding) (map[string][]by
 	source := map[string]V{}
 	for _, v := range values {
 		if _, exists := source[v.Path()+"\x00"+v.Name()]; exists {
-			return nil, fail("DuplicateSourceKey")
+			return nil, failKey("DuplicateSourceKey", v.Path(), v.Name())
 		}
 		source[v.Path()+"\x00"+v.Name()] = v
 	}
 	total := 0
 	add := func(key string, value V) error {
 		if len(validation.IsConfigMapKey(key)) != 0 {
-			return fail("InvalidTargetKey")
+			return failKey("InvalidTargetKey", value.Path(), value.Name())
 		}
 		if _, exists := data[key]; exists {
-			return fail("DuplicateTargetKey")
+			return failKey("DuplicateTargetKey", value.Path(), value.Name())
 		}
 		raw := value.Data()
 		if len(raw) > (1<<20)-total {
-			return fail("TargetTooLarge")
+			return failKey("TargetTooLarge", value.Path(), value.Name())
 		}
 		total += len(raw)
 		data[key] = raw
 		return nil
 	}
-	within := func(path string) bool {
-		return b.Source.PathPrefix == "/" || path == b.Source.PathPrefix || strings.HasPrefix(path, b.Source.PathPrefix+"/")
-	}
 	switch b.Selection.Mode {
 	case "All":
 		for _, v := range values {
-			if within(v.Path()) {
+			if within(v.Path(), b.Source.PathPrefix) {
 				if err := add(v.Name(), v); err != nil {
 					return nil, err
 				}
@@ -447,11 +486,11 @@ func selectValues[V selectableValue](values []V, b api.Binding) (map[string][]by
 			v, exists := source[k.Path+"\x00"+k.Name]
 			if !exists {
 				if k.Required == nil || *k.Required {
-					return nil, fail("RequiredValueMissing")
+					return nil, failKey("RequiredValueMissing", k.Path, k.Name)
 				}
 				continue
 			}
-			if !within(k.Path) {
+			if !within(k.Path, b.Source.PathPrefix) {
 				return nil, fail("ScopeDenied")
 			}
 			if err := add(k.TargetKey, v); err != nil {

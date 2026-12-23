@@ -94,18 +94,19 @@
       "converge rollout only under mode-specific freshness gate; status distinguishes failures"
     ],
     "ownership": "registry binds CR UID + Store UID + binding ID + target UID; labels alone never authorize takeover",
-    "ambiguousCreate": "crash between creating target and recording target UID -> StateAmbiguous and explicit admin recovery; no blind adoption",
+    "ambiguousCreate": "a running process finishes the UID record even during shutdown or a short API failure; crash between creating target and recording target UID -> StateAmbiguous and explicit admin recovery; no blind adoption",
     "retention": "Retain default; no ownerReference when Retain; Delete ownerReference only to same-namespace exact CR UID",
     "sourceDeletion": "e2e2 deletion must be in a full signed witness-committed snapshot; unsigned filtering/404 is never a deletion command. All/Keys selection semantics remain after full verification.",
     "empty": "allowEmpty=false by default",
     "limits": {
       "responseBytes": 33554432,
       "sourceValues": 1024,
+      "plainSourceValues": 5000,
       "targetDecodedValueBytes": 1048576,
       "storeBindings": 64,
       "rolloutDeployments": 32
     },
-    "paths": "canonical absolute POSIX paths; no dot/dotdot, repeated slash, trailing slash except root, backslash or control characters; segment-aware prefix; duplicate source tuples and target keys are errors",
+    "paths": "Plain source folders and names are opaque panel labels compared as bytes; bindings, selections and E2E2 use canonical absolute POSIX paths; no dot/dotdot, repeated slash, trailing slash except root, backslash or control characters; segment-aware prefix; duplicate source tuples and target keys are errors",
     "mutability": "Store UID refs,binding IDs,stable view identity,target names/type/deletionPolicy and encryption mode immutable; E2E2 human routing labels may be renamed only administratively while pinned UUIDs remain unchanged. Source selection/rollout allowlist admin-controlled.",
     "deletion": "no Secret recreation during CR deletion; finalization never waits for panel; Retain preserves identity/trust/state keys outside Helm workload lifecycle",
     "partialFailure": "no partial Secret content, no false DataCurrent, no new rollout from failed reconcile",

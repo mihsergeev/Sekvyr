@@ -8,6 +8,7 @@ import (
 
 	api "github.com/mihsergeev/Sekvyr/operator/api/v1alpha1"
 	"github.com/mihsergeev/Sekvyr/operator/internal/installation"
+	"github.com/mihsergeev/Sekvyr/operator/internal/journal"
 	"github.com/mihsergeev/Sekvyr/operator/internal/panelauth"
 	"github.com/mihsergeev/Sekvyr/operator/internal/rollout"
 	"github.com/mihsergeev/Sekvyr/operator/internal/transport"
@@ -27,6 +28,8 @@ type Runtime struct {
 	PodUID              string
 	LeaseHolderIdentity string
 	FencerTokenFile     string
+	// A ledger lives for one reconciliation; its verified prefix is kept here.
+	journalCache journal.Cache
 }
 
 func (r *Runtime) bootstrapData(ctx context.Context, pin installation.SecretPin, max int) ([]byte, error) {
@@ -159,6 +162,9 @@ func (r *Runtime) Sync(ctx context.Context, cr *api.SekvyrSecret, store *api.Sek
 		}
 	}
 	result.Rollout = &rolloutResult
+	if r.Config.HA != nil {
+		result.JournalRetainedUntil = r.journalCache.RetainedUntil(r.Config.HA.Journal.LogID)
+	}
 	return result, nil
 }
 func blockedRollout(reason string) rollout.Result {
@@ -179,7 +185,7 @@ func failureFrom(err error) error {
 	}
 	var a *panelauth.Error
 	if errors.As(err, &a) {
-		return fail(a.Reason)
+		return &Error{Reason: a.Reason, Detail: a.Detail}
 	}
 	var t *transport.Error
 	if errors.As(err, &t) {

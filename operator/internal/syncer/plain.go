@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sort"
 
 	api "github.com/mihsergeev/Sekvyr/operator/api/v1alpha1"
 	"github.com/mihsergeev/Sekvyr/operator/internal/installation"
@@ -28,11 +29,88 @@ func (e Engine) SyncPlain(ctx context.Context, cr *api.SekvyrSecret, store *api.
 	if !snapshot.Matches(b.Source.Project, b.Source.Environment, b.Source.Group) {
 		return Result{}, fail("ScopeDenied")
 	}
-	data, err := selectValues(snapshot.Values(), b)
+	values := snapshot.Values()
+	if !snapshot.CompleteFor(b.Source.PathPrefix) {
+		if err := e.checkCollapsed(ctx, cr, store, b, values); err != nil {
+			return Result{}, err
+		}
+	}
+	if b.Selection.Mode == "All" {
+		values = lastPerName(values, b.Source.PathPrefix)
+	}
+	data, err := selectValues(values, b)
 	if err != nil {
 		return Result{}, err
 	}
 	return e.applySnapshot(ctx, cr, store, b, witness.Head{}, data, revalidate)
+}
+
+// lastPerName keeps the panel's rule for equal names inside the selected folder:
+// the folder that comes later in the panel's order wins. Values arrive in it.
+func lastPerName(values []panelauth.PlainValue, prefix string) []panelauth.PlainValue {
+	last := map[string]int{}
+	for i, v := range values {
+		if within(v.Path(), prefix) {
+			last[v.Name()] = i
+		}
+	}
+	out := make([]panelauth.PlainValue, 0, len(last))
+	for i, v := range values {
+		if n, ok := last[v.Name()]; ok && n == i {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// checkCollapsed handles a panel before 1.2.5. It returns one value per name for
+// the whole environment, so a key can vanish from the answer only because the same
+// name exists in another folder. That other key is always in the answer. When it is
+// there, a missing key is not proof of deletion: keep the Secret and report it.
+func (e Engine) checkCollapsed(ctx context.Context, cr *api.SekvyrSecret, store *api.SekvyrStore, b api.Binding, values []panelauth.PlainValue) error {
+	_, state, err := e.state().load(ctx)
+	if err != nil {
+		return err
+	}
+	expected := e.expected(cr, store, b)
+	var current map[string][]byte
+	if record, exists := state.Bindings[expected.StoreUID+"/"+expected.BindingID]; exists {
+		target, err := e.target(ctx, record)
+		if err != nil {
+			return err
+		}
+		if target != nil {
+			current = target.Data
+		}
+	}
+	found := map[string]string{}
+	for _, v := range values {
+		found[v.Name()] = v.Path()
+	}
+	incomplete := func(name string) error {
+		return &Error{Reason: "SourceIncomplete", Detail: "the panel must be 1.2.5 or newer: it returned only " + panelauth.KeyDetail(found[name], name)}
+	}
+	if b.Selection.Mode == "Keys" {
+		for _, k := range b.Selection.Keys {
+			path, exists := found[k.Name]
+			_, applied := current[k.TargetKey]
+			if exists && path != k.Path && (applied || k.Required == nil || *k.Required) {
+				return incomplete(k.Name)
+			}
+		}
+		return nil
+	}
+	names := make([]string, 0, len(current))
+	for name := range current {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if path, exists := found[name]; exists && !within(path, b.Source.PathPrefix) {
+			return incomplete(name)
+		}
+	}
+	return nil
 }
 
 func (r *Runtime) syncPlain(ctx context.Context, cr *api.SekvyrSecret, store *api.SekvyrStore, b api.Binding, revalidate func(context.Context) error) (Result, error) {
@@ -95,7 +173,7 @@ func (r *Runtime) syncPlain(ctx context.Context, cr *api.SekvyrSecret, store *ap
 			err = loginErr
 			break
 		}
-		snapshot, err = transport.PlainSecrets(ctx, session, b.Source.Group, b.Source.Project, b.Source.Environment)
+		snapshot, err = transport.PlainSecrets(ctx, session, b.Source.Group, b.Source.Project, b.Source.Environment, b.Source.PathPrefix)
 		var typed *panelauth.Error
 		if err == nil || !errors.As(err, &typed) || (typed.Reason != "AuthenticationDenied" && typed.Reason != "SessionInvalid") {
 			break

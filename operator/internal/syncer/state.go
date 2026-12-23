@@ -21,10 +21,24 @@ import (
 const StateKey = "state.json"
 const stateLimit = 512 << 10
 
-type Error struct{ Reason string }
+type Error struct {
+	Reason string
+	// Detail is set for Plain bindings only and names a source key, never its
+	// value. It reaches the DataCurrent message and is not part of Error().
+	Detail string
+}
 
 func (e *Error) Error() string { return "secret synchronization: " + e.Reason }
 func fail(reason string) error { return &Error{Reason: reason} }
+
+// Detail returns the public description of the key that caused the failure.
+func Detail(err error) string {
+	var e *Error
+	if errors.As(err, &e) {
+		return e.Detail
+	}
+	return ""
+}
 func Reason(err error) string {
 	var e *Error
 	if errors.As(err, &e) {

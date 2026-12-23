@@ -75,7 +75,7 @@ func newPlainRuntimeFixture(t *testing.T) *plainRuntimeFixture {
 			fmt.Fprint(w, `{"access_token":"public-runtime-machine-session","token_type":"Bearer","expires_in":300,"name":"public-runtime-reader"}`)
 		case "/api/v1/machine/secrets":
 			f.reads.Add(1)
-			if r.Method != "GET" || r.Header.Get("Authorization") != "Bearer public-runtime-machine-session" || r.URL.Query().Get("project") != "app" || r.URL.Query().Get("env") != "test" || r.URL.Query().Get("group") != "public-group" || len(r.URL.Query()) != 3 {
+			if r.Method != "GET" || r.Header.Get("Authorization") != "Bearer public-runtime-machine-session" || r.URL.Query().Get("project") != "app" || r.URL.Query().Get("env") != "test" || r.URL.Query().Get("group") != "public-group" || r.URL.Query().Get("folder") != "/" || len(r.URL.Query()) != 4 {
 				t.Error("runtime crossed its fixed authenticated source")
 				w.WriteHeader(403)
 				return

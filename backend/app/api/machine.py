@@ -132,6 +132,14 @@ class SecretsOut(BaseModel):
     project_key: ProjectKeyOut | None = None
 
 
+class FolderSecretsOut(SecretsOut):
+    """Ответ на запрос с folder: все ключи папки, включая одноименные."""
+
+    # Признак полного списка. Панель до 1.2.5 параметра не знает и отвечает
+    # без него: по этому клиент отличает полный список от сокращенного.
+    folder: str
+
+
 class EnvFileOut(BaseModel):
     project: str
     environment: str
@@ -705,7 +713,11 @@ async def whoami(machine: CurrentMachine, session: SessionDep) -> WhoamiOut:
     )
 
 
-@router.get("/secrets", response_model=SecretsOut)
+def _in_folder(path: str, folder: str) -> bool:
+    return folder == "/" or path == folder or path.startswith(folder + "/")
+
+
+@router.get("/secrets", response_model=FolderSecretsOut | SecretsOut)
 async def read_secrets(
     request: Request,
     machine: CurrentMachine,
@@ -714,11 +726,17 @@ async def read_secrets(
     project: str = Query(min_length=1, max_length=64),
     env: str = Query(min_length=1, max_length=64),
     group: str = Query(default="", max_length=64),
+    folder: str | None = Query(default=None, min_length=1, max_length=400),
 ) -> SecretsOut:
     """Значения окружения - включая унаследованные от родителя.
 
     Именно включая: агенту нужен рабочий набор, а не список того, что задано
     именно здесь.
+
+    folder шлет оператор Kubernetes: он раскладывает ключи по папкам сам, и ему
+    нужны все ключи папки. Одно значение на имя (one_per_name) выбирается по
+    всему окружению, и ключ из чужой папки вытеснял бы одноименный из нужной.
+    Без folder ответ прежний: агент, compose и ESO папок не различают.
     """
     found, environment = await _resolve(session, machine, project, env, group)
     await _guard(session, machine, environment, request)
@@ -734,13 +752,15 @@ async def read_secrets(
     can_read = await machines.place_check(
         session, machine, access.READ, environment.project_id, environment.id
     )
-    effective = secrets_store.one_per_name(
-        [
-            secret
-            for secret, _level in await secrets_store.effective_list(session, environment.id)
-            if can_read(secret.path)
-        ]
-    )
+    readable = [
+        secret
+        for secret, _level in await secrets_store.effective_list(session, environment.id)
+        if can_read(secret.path)
+    ]
+    if folder is None:
+        effective = secrets_store.one_per_name(readable)
+    else:
+        effective = [secret for secret in readable if _in_folder(secret.path, folder)]
     # Пачкой: по ключу за раз это два запроса и расшифровка на каждый ключ, и
     # окружение на 5000 ключей отдавалось агенту 5-6 с, а шесть агентов разом
     # упирались в его таймаут.
@@ -785,18 +805,23 @@ async def read_secrets(
         target=f"{found.slug}/{environment.name}",
         detail=f"ключей: {len(values)}",
         ip=peer_ip(request),
-        fingerprint=_fingerprint(effective),
+        # Оператор читает несколько папок одного окружения по очереди. Отпечаток
+        # одной папки менялся бы на каждом чтении и писал бы строку в журнал.
+        fingerprint=_fingerprint(effective if folder is None else readable),
     )
     await session.commit()
     # Панель могли запереть, пока значения расшифровывались.
     await get_unsealed_box(box)
-    return SecretsOut(
+    answer = SecretsOut(
         project=found.slug,
         environment=environment.name,
         values=values,
         e2e=found.e2e,
         project_key=project_key,
     )
+    if folder is None:
+        return answer
+    return FolderSecretsOut(**dict(answer), folder=folder)
 
 
 @router.get("/env", response_model=EnvFileOut)

@@ -112,7 +112,7 @@ func ValidateStore(c installation.Config, store *api.SekvyrStore) error {
 			}
 			sources, outputs := map[string]bool{}, map[string]bool{}
 			for _, k := range b.Selection.Keys {
-				if !canonicalPath(k.Path) || !within(k.Path, b.Source.PathPrefix) || k.Name == "" || len(k.Name) > 120 || !validText(k.Name) || len(validation.IsConfigMapKey(k.TargetKey)) != 0 {
+				if !canonicalPath(k.Path) || !within(k.Path, b.Source.PathPrefix) || k.Name == "" || utf8.RuneCountInString(k.Name) > 200 || !validText(k.Name) || len(validation.IsConfigMapKey(k.TargetKey)) != 0 {
 					return installation.Reject("InvalidSpec")
 				}
 				tuple := k.Path + "\x00" + k.Name
