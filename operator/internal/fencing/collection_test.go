@@ -74,6 +74,7 @@ func TestSlowBodiesDoNotHoldFencerWorkSlots(t *testing.T) {
 		served <- string(raw)
 	})))
 	t.Cleanup(server.Close)
+	var slow net.Conn
 	open := func(count int, path, header string) {
 		for range count {
 			connection, err := net.Dial("tcp", server.Listener.Addr().String())
@@ -81,6 +82,7 @@ func TestSlowBodiesDoNotHoldFencerWorkSlots(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = connection.Close() })
+			slow = connection
 			_, _ = fmt.Fprintf(connection, "POST %s HTTP/1.1\r\nHost: x\r\n%sContent-Length: 100\r\n\r\n{", path, header)
 			if path != "/admit" && header == "" {
 				response, err := http.ReadResponse(bufio.NewReader(connection), nil)
@@ -105,6 +107,10 @@ func TestSlowBodiesDoNotHoldFencerWorkSlots(t *testing.T) {
 		t.Fatal("unfinished bodies blocked readiness", err)
 	}
 	<-served
+	_ = slow.SetReadDeadline(time.Now().Add(bodyTimeout + 5*time.Second))
+	if response, err := http.ReadResponse(bufio.NewReader(slow), nil); err != nil || response.StatusCode != http.StatusBadRequest {
+		t.Fatal("an unfinished body was kept open", err)
+	}
 }
 
 func TestFencerHandlerBoundsWorkAndUnfinishedBodies(t *testing.T) {
