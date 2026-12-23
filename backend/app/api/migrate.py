@@ -201,7 +201,28 @@ async def _source(url: str) -> None:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
 
 
+BAD_TEXT = "недопустимые символы"
+
+
+def _clean(text: str) -> str:
+    return text.encode("utf-8", "replace").decode("utf-8")
+
+
 async def _fetch(body: SourceIn) -> importers.Fetched:
+    fetched = await _fetch_raw(body)
+    # Половина суррогатной пары (JSON "\\ud800") в UTF-8 не кодируется: ни
+    # зашифровать, ни записать такую строку нельзя. Один такой ключ не повод
+    # ронять весь перенос, он идет в пропущенные.
+    for item in fetched.items:
+        try:
+            f"{item.path}{item.name}{item.value}".encode()
+        except UnicodeEncodeError:
+            item.path, item.name, item.value = _clean(item.path), _clean(item.name), ""
+            item.skip = BAD_TEXT
+    return fetched
+
+
+async def _fetch_raw(body: SourceIn) -> importers.Fetched:
     await _source(body.url)
     try:
         if body.source == INFISICAL:
@@ -346,7 +367,8 @@ async def apply(
         if item.skip:
             # Источник не отдал значение: переносить нечего, а заглушка вместо
             # пароля в проде хуже отсутствующего ключа.
-            skipped.append(f"{item.name} (нет значения)")
+            what = BAD_TEXT if item.skip == BAD_TEXT else "нет значения"
+            skipped.append(f"{item.name} ({what})")
             continue
         current = await _effective_value(session, box, body.environment_id, folder, item.name)
         alive = current is not _ABSENT

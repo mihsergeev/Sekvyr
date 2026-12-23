@@ -190,6 +190,12 @@ async def create_policy(
                 status.HTTP_400_BAD_REQUEST,
                 f"Машине можно выдать только чтение, а не {sorted(forbidden)}",
             )
+        # Второго фактора у машины нет, и условие молча не действовало бы.
+        if body.require_2fa:
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                "Условие со вторым фактором к машине не применяется: у нее его нет",
+            )
     elif await session.get(Group, body.subject_id) is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Группа не найдена")
 

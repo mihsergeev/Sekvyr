@@ -199,6 +199,23 @@ async def refuse_below_threshold(session: SessionDep, user, env: Environment) ->
         raise HTTPException(status.HTTP_403_FORBIDDEN, DIRECT_ONLY)
 
 
+# Метка вместо имени родителя, которого человек не видит: по непустому полю
+# интерфейс отличает унаследованный ключ от своего, пустым его оставить нельзя.
+HIDDEN_PARENT = "родитель"
+
+
+async def _parent_label(session: SessionDep, user, env: Environment, level: int) -> str:
+    """Имя уровня наследования. Список окружений прячет родителя, на которого
+    у человека нет прав, и список ключей не должен его называть."""
+    visible = await access.visible_in(session, user, access.LIST, env.project_id, [level])
+    if not visible:
+        visible = await access.visible_in(session, user, access.READ, env.project_id, [level])
+    if not visible:
+        return HIDDEN_PARENT
+    parent = await session.get(Environment, level)
+    return parent.name if parent else str(level)
+
+
 @router.get("/secrets", response_model=list[SecretOut])
 async def list_secrets(
     env_id: int, user: CurrentUser, session: SessionDep
@@ -224,8 +241,7 @@ async def list_secrets(
     for secret, level in rows:
         version = versions.get(secret.id)
         if level != env_id and level not in names:
-            parent = await session.get(Environment, level)
-            names[level] = parent.name if parent else str(level)
+            names[level] = await _parent_label(session, user, env, level)
         out.append(
             SecretOut(
                 name=secret.name,
@@ -1830,14 +1846,13 @@ async def read_all_values(
     а не текстом .env: значение в несколько строк в тексте приходится экранировать,
     и разбирать его обратно в интерфейсе - лишний способ испортить конфиг.
     """
-    await _guard_whole(session, user, env_id, access.READ)
+    env = await _guard_whole(session, user, env_id, access.READ)
     names: dict[int, str] = {}
     out: list[ValueRow] = []
     plain = await secrets_store.values_of(session, box, env_id)
     for secret, level in await secrets_store.effective_list(session, env_id):
         if level != env_id and level not in names:
-            parent = await session.get(Environment, level)
-            names[level] = parent.name if parent else str(level)
+            names[level] = await _parent_label(session, user, env, level)
         value = plain.get((secret.path, secret.name))
         if value is None:
             continue
@@ -2166,6 +2181,29 @@ async def _author_level(session: SessionDep, version) -> int:
     return roles.level(author.role) if author else 0
 
 
+AUTHOR_CHANGED = (
+    "Автора правки отключили или сменили ему роль: отклоните ее и предложите заново"
+)
+
+
+async def _refuse_gone_author(session: SessionDep, version) -> None:
+    """Правки отключенного или пересаженного автора снимаются в момент смены
+    (users.update_user), но запись, которая в этот момент уже шла, успевала
+    лечь после снятия и ждала подтверждения как обычная."""
+    from app.models import User
+
+    author = await session.scalar(
+        select(User)
+        .where(User.username == version.author)
+        .execution_options(populate_existing=True)
+    )
+    if author is None:
+        return
+    moved = version.author_level is not None and roles.level(author.role) != version.author_level
+    if author.disabled or moved:
+        raise HTTPException(status.HTTP_409_CONFLICT, AUTHOR_CHANGED)
+
+
 BELOW_THRESHOLD_REVIEW = "Подтвердить правку может только роль не ниже порога проекта"
 
 
@@ -2219,6 +2257,7 @@ async def approve_secret(
     version = await _pending_or_404(session, secret, body.version)
     _can_review(user, version.author, await _author_level(session, version))
     await _require_threshold(session, user, env)
+    await _refuse_gone_author(session, version)
     try:
         await secrets_store.approve_version(
             session, secret, version, reviewer=user.username, note=body.note

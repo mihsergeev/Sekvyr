@@ -1822,7 +1822,7 @@ export function EnvironmentPage({
                           <span className="mono">{s.name}</span>
                           {s.inherited_from && (
                             <span className="tag tag-muted" title={t('значение из другого окружения')}>
-                              {s.inherited_from}
+                              {serverText(s.inherited_from)}
                             </span>
                           )}
                           {s.pending && <span className="tag tag-wait">{t('правка ждёт')}</span>}

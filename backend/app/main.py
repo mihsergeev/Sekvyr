@@ -113,6 +113,7 @@ async def _warn_if_sealed(app: FastAPI, meta: sealbox.VaultMeta) -> None:
 NO_SUCH_NUMBER = "Такого объекта нет: номер вне допустимого диапазона"
 TOO_LONG_FOR_DB = "Значение длиннее, чем помещается в базу"
 NUL_IN_REQUEST = "В запросе нулевой символ: такие строки база не хранит"
+BAD_UNICODE = "В запросе недопустимый символ Unicode: такие строки база не хранит"
 ALREADY_THERE = "Такая запись уже есть: ее только что завели параллельно. Обновите страницу"
 TRY_AGAIN = "Запрос столкнулся с параллельным и отменен: повторите его"
 ENV_GONE = "Окружение удалили, пока выполнялся запрос: обновите страницу"
@@ -223,6 +224,12 @@ def create_app() -> FastAPI:
     async def _number_too_big(_request: Request, _exc: OverflowError) -> JSONResponse:
         return JSONResponse(status_code=404, content={"detail": NO_SUCH_NUMBER})
 
+    # Половина суррогатной пары (JSON "\\ud800"): в UTF-8 такой строки нет, и ни
+    # база, ни шифрование ее не примут. Это ошибка запроса, а не сбой панели.
+    @app.exception_handler(UnicodeEncodeError)
+    async def _bad_unicode(_request: Request, _exc: UnicodeEncodeError) -> JSONResponse:
+        return JSONResponse(status_code=400, content={"detail": BAD_UNICODE})
+
     @app.exception_handler(DBAPIError)
     async def _database_refused(_request: Request, exc: DBAPIError) -> JSONResponse:
         text = str(exc.orig if exc.orig is not None else exc)
@@ -237,6 +244,9 @@ def create_app() -> FastAPI:
         # попадет: строки окружения им заканчиваются.
         if "0x00" in text or "invalid byte sequence" in text:
             return JSONResponse(status_code=400, content={"detail": NUL_IN_REQUEST})
+        # Половина суррогатной пары доходит до asyncpg и отвергается там.
+        if "surrogates not allowed" in text:
+            return JSONResponse(status_code=400, content={"detail": BAD_UNICODE})
         # Проверку "уже есть" два запроса прошли одновременно, и второй
         # уперся в уникальный индекс: это повтор, а не сбой панели.
         lowered = text.lower()

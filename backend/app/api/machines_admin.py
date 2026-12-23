@@ -135,6 +135,15 @@ class MachineIn(BaseModel):
     k8s_service_account: str = Field(default="", max_length=120)
 
 
+def _name(raw: str) -> str:
+    """Название без пробелов по краям, непустое: по нему подтверждают удаление,
+    и с пустым названием подтверждать было бы нечего."""
+    name = raw.strip()
+    if not name:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Название не может быть пустым")
+    return name
+
+
 class MachinePatch(BaseModel):
     name: str | None = None
     description: str | None = None
@@ -409,7 +418,7 @@ async def create_machine(
         # токеном, подписанным кластером.
         secret = ""
     machine = MachineIdentity(
-        name=body.name.strip(),
+        name=_name(body.name),
         client_id=client_id,
         secret_hash=hash_token(secret) if secret else "",
         description=body.description.strip(),
@@ -459,8 +468,8 @@ async def update_machine(
     if changing_state or ips != machine.allow_ips or _iso(expires) != _iso(machine.expires_at):
         await _require_reach(session, user, [machine.id], expires={machine.id: expires})
     changes: list[str] = []
-    if body.name is not None and body.name.strip()[:120] != machine.name:
-        machine.name = body.name.strip()[:120]
+    if body.name is not None and _name(body.name)[:120] != machine.name:
+        machine.name = _name(body.name)[:120]
         changes.append("название")
     if body.description is not None and body.description.strip()[:300] != machine.description:
         machine.description = body.description.strip()[:300]
@@ -902,7 +911,7 @@ async def create_cluster(
     await _refuse_shared_keys(session, keys, body.issuer.strip(), body.audience.strip())
 
     cluster = Cluster(
-        name=body.name.strip(),
+        name=_name(body.name),
         issuer=body.issuer.strip(),
         audience=body.audience.strip(),
         jwks=body.jwks,

@@ -932,6 +932,11 @@ async def _check_parent(
     return parent_id
 
 
+REPARENT_LOSES_KEYS = (
+    "Смена родителя уберет из окружения унаследованные ключи, а права удалять их у вас нет"
+)
+
+
 @router.patch("/environments/{env_id}", response_model=EnvOut)
 async def update_environment(
     env_id: int,
@@ -999,7 +1004,21 @@ async def update_environment(
         changes.append(
             f"родитель: {old.name if old else 'нет'} → {new.name if new else 'нет'}"
         )
+        before = {
+            (secret.path, secret.name)
+            for secret, _level in await secrets_store.effective_list(session, env.id)
+        }
         env.parent_id = parent_id
+        await session.flush()
+        # Ключ, которого у нового родителя нет, исчезает из выдачи, как при
+        # удалении: право на это то же, что у удаления и отдачи ключа родителю.
+        lost = before - {
+            (secret.path, secret.name)
+            for secret, _level in await secrets_store.effective_list(session, env.id)
+        }
+        can_delete = await access.place_check(session, user, access.DELETE, env.project_id, env.id)
+        if not all(can_delete(path) for path, _name in lost):
+            raise HTTPException(status.HTTP_403_FORBIDDEN, REPARENT_LOSES_KEYS)
     if changes:
         await audit.record(
             session,

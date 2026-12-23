@@ -228,6 +228,17 @@ const EXACT: Record<string, string> = {
   'Такого объекта нет: номер вне допустимого диапазона': 'There is no such object: the number is out of range',
   'Значение длиннее, чем помещается в базу': 'The value is longer than the database can hold',
   'В запросе нулевой символ: такие строки база не хранит': 'The request has a null character: the database does not store such strings',
+  'В запросе недопустимый символ Unicode: такие строки база не хранит':
+    'The request has an invalid Unicode character: the database does not store such strings',
+  'Смена родителя уберет из окружения унаследованные ключи, а права удалять их у вас нет':
+    'Changing the parent would remove inherited keys from the environment, and you have no right to delete them',
+  'Автора правки отключили или сменили ему роль: отклоните ее и предложите заново':
+    'The author of this change was disabled or their role changed: reject it and propose it again',
+  'Условие со вторым фактором к машине не применяется: у нее его нет':
+    'The second factor condition does not apply to a machine: it has none',
+  'Название не может быть пустым': 'The name cannot be empty',
+  'недопустимые символы': 'invalid characters',
+  'родитель': 'parent',
   'ключ ноды сменился, выданные этой машине ключи проектов сняты':
     'the node key changed, the project keys granted to this machine were withdrawn',
   'под этим именем здесь хранится история удаленного или взятого у родителя ключа: верните его из истории или выберите другое имя':

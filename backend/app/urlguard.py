@@ -84,6 +84,10 @@ async def _outbound_target(raw: str) -> tuple[httpx.URL, list[str]]:
     try:
         async with asyncio.timeout(5):
             infos = await loop.getaddrinfo(host, port or 443, type=socket.SOCK_STREAM)
+    except UnicodeError as exc:
+        # Пустая метка (a..b) или метка длиннее 63 символов: имя не кодируется
+        # в IDNA, и это ошибка адреса, а не сбой панели.
+        raise UrlNotAllowed("в адресе не разобрать имя хоста") from exc
     except OSError as exc:
         detail = exc.strerror or str(exc)
         raise UrlNotAllowed(f"имя «{host}» не резолвится" + (f": {detail}" if detail else "")) from exc
@@ -157,7 +161,10 @@ async def check_source_url(raw: str) -> None:
     Тело чужого ответа панель при этом не пересказывает
     (importers._detail), так что такой обход дает только "есть ли там что-то".
     """
-    parsed = urlparse((raw or "").strip())
+    try:
+        parsed = urlparse((raw or "").strip())
+    except ValueError as exc:
+        raise UrlNotAllowed("в адресе не разобрать имя хоста") from exc
     if parsed.scheme not in ("http", "https"):
         raise UrlNotAllowed("адрес источника должен начинаться с http:// или https://")
     host = parsed.hostname
@@ -169,6 +176,8 @@ async def check_source_url(raw: str) -> None:
     except ValueError:
         try:
             infos = await asyncio.get_running_loop().getaddrinfo(host, port or 443)
+        except UnicodeError as exc:
+            raise UrlNotAllowed("в адресе не разобрать имя хоста") from exc
         except OSError:
             return
         addresses = [info[4][0] for info in infos]

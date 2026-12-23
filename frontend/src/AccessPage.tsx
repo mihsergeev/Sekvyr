@@ -243,7 +243,7 @@ export function AccessPage({
         // указанного дня, иначе "до 30 сентября" отключало бы доступ утром 30-го.
         // День - в зоне панели, в которой его потом и показывают.
         expires_at: expires ? endOfDay(expires) : '',
-        require_2fa: require2fa,
+        require_2fa: subjectType !== 'machine' && require2fa,
       })
       setGranting(false)
       await reload()
@@ -777,14 +777,17 @@ export function AccessPage({
               </div>
             </div>
 
-            <label className="checkline">
-              <input
-                type="checkbox"
-                checked={require2fa}
-                onChange={(e) => setRequire2fa(e.target.checked)}
-              />
-              {t('только со включённым вторым фактором')}
-            </label>
+            {/* У сервера второго фактора нет, и условие к нему не применяется. */}
+            {subjectType !== 'machine' && (
+              <label className="checkline">
+                <input
+                  type="checkbox"
+                  checked={require2fa}
+                  onChange={(e) => setRequire2fa(e.target.checked)}
+                />
+                {t('только со включённым вторым фактором')}
+              </label>
+            )}
 
             <div className="row-actions dialog-actions">
               <button className="ghost" onClick={() => setGranting(false)}>

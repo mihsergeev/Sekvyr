@@ -27,7 +27,7 @@ import { useEscape } from './useEscape'
 import { useLeave } from './useLeave'
 import { useOperationScope } from './useOperationScope'
 import { formatDateTime } from './time'
-import { versionComment } from './serverText'
+import { serverText, versionComment } from './serverText'
 
 /* Небольшие окна раздела секретов. Собраны в один файл: каждое - тридцать
  * строк разметки вокруг одного вызова API, и раскладывать их по отдельным
@@ -1041,7 +1041,7 @@ export function BulkEditModal({
                     <span className="bulk-name mono">
                       {row.name}
                       {row.inherited_from && (
-                        <span className="tag tag-muted">{row.inherited_from}</span>
+                        <span className="tag tag-muted">{serverText(row.inherited_from)}</span>
                       )}
                       {stale[id(row)] && draft[id(row)] !== row.value ? (
                         <span className="tag tag-deny">{t('изменили без вас')}</span>
