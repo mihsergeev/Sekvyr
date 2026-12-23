@@ -3,9 +3,9 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/mihsergeev/Sekvyr/main/ops/quickstart-ru.sh | sudo sh
 #
-# Что делает: ставит Docker (если его нет), поднимает caddy-docker-proxy для
-# TLS, клонирует репозиторий, генерирует секреты, запускает панель из готовых
-# образов выпуска (с --build и не на amd64 собирает из исходников), заводит
+# Что делает: ставит Docker (если его нет), клонирует репозиторий, скачивает
+# готовые образы выпуска (с --build и не на amd64 собирает панель из
+# исходников), поднимает caddy для TLS, генерирует секреты, запускает панель, заводит
 # ночные шифрованные бэкапы и сторожа вне контейнеров, а в конце печатает адрес
 # и пароль владельца.
 #
@@ -105,13 +105,36 @@ cd / || die "не удалось перейти в /"
 # -- 1. Порты ----------------------------------------------------------------
 # Caddy нужны 80 и 443 для сертификата. Проверяем ДО установки чего-либо: на
 # машине, которая не может держать панель, не должен остаться лишний Docker.
+#
+# Порт, занятый контейнером, годится, только если это наш caddy (или
+# caddy-docker-proxy, из которого он собран): любой другой, чей-то веб-сервер
+# или VPN, порт не отдаст, и второй caddy не поднялся бы.
+CADDY_DIR="${SEKVYR_CADDY_DIR:-/srv/caddy}"
+CADDY_IMAGES='caddy-docker-proxy|sekvyr-caddy'
 for port in 80 443; do
     if ss -lnt 2>/dev/null | awk '{print $4}' | grep -qE "[:.]$port\$"; then
         { command -v docker >/dev/null 2>&1 &&
-          docker ps --format '{{.Ports}}' 2>/dev/null | grep -q ":$port->"; } ||
-            die "порт $port занят другим процессом — освободите и запустите снова"
+          docker ps --format '{{.Image}} {{.Ports}}' 2>/dev/null |
+              grep -E "^[^ ]*($CADDY_IMAGES)" | grep -q ":$port->"; } ||
+            die "порт $port занят, и не caddy-docker-proxy: освободите его и запустите снова. Как поставить панель за своим прокси - раздел \"За своим HTTPS-прокси\" в docs/install.ru.md"
     fi
 done
+
+# В /srv/caddy может лежать чей-то свой caddy. Его файлы скрипт не
+# перезаписывает никогда и говорит об этом сейчас, пока ничего не изменено.
+caddy_running() {
+    command -v docker >/dev/null 2>&1 &&
+        docker ps --format '{{.Image}}' 2>/dev/null | grep -qE "$CADDY_IMAGES"
+}
+CADDY_FILE=""
+if ! caddy_running; then
+    for f in compose.yaml compose.yml docker-compose.yaml docker-compose.yml; do
+        [ -e "$CADDY_DIR/$f" ] || continue
+        sed 's/#.*$//' "$CADDY_DIR/$f" | grep -qE "image:.*($CADDY_IMAGES)" ||
+            die "$CADDY_DIR/$f описывает что-то другое, а не caddy-docker-proxy: ничего не изменено. Перенесите этот каталог или поставьте панель за своим прокси (docs/install.ru.md)"
+        CADDY_FILE="$f"
+    done
+fi
 
 # -- 2. Docker ---------------------------------------------------------------
 if command -v docker >/dev/null 2>&1; then
@@ -167,6 +190,16 @@ if [ ! -f "$DIR/.env" ]; then
     fi
 fi
 
+# Та же ловушка у caddy: контейнеры чужого проекта с тем же именем compose
+# принял бы за свои и заменил.
+if ! caddy_running; then
+    OTHER_CADDY="$(docker ps -a --filter "label=com.docker.compose.project=$(compose_name "$CADDY_DIR")" \
+        --format '{{.Label "com.docker.compose.project.working_dir"}}' 2>/dev/null |
+        grep -vxF "$CADDY_DIR" | head -n 1 || true)"
+    [ -z "$OTHER_CADDY" ] ||
+        die "контейнеры из $OTHER_CADDY работают под именем проекта docker compose $(compose_name "$CADDY_DIR"), которое занял бы наш caddy: его запуск заменил бы их. Ничего не изменено"
+fi
+
 # -- 3. Домен ----------------------------------------------------------------
 # То, что просили в командной строке: при повторном запуске главнее .env, и о
 # расхождении надо сказать прямо, а не печатать его как новый адрес.
@@ -184,51 +217,6 @@ else
     say "Домен: $DOMAIN"
 fi
 
-# -- 4. Caddy ----------------------------------------------------------------
-# Сеть caddy заводится с IPv6. Без него Docker пропускает соединения по IPv6
-# через свой прокси, и caddy видит вместо клиента шлюз моста: белый список
-# админки не пускает никого, кто пришел по IPv6, а журнал и лимит входа видят у
-# всех них один адрес. С IPv6 в сети Docker пробрасывает их через ip6tables, и
-# до caddy доходит настоящий адрес. Подсеть IPv6 Docker 27 и новее выбирает сам.
-V6_GATEWAY=0
-if ! docker network inspect caddy >/dev/null 2>&1; then
-    docker network create --ipv6 caddy >/dev/null 2>&1 || {
-        docker network create caddy >/dev/null || die "не удалось создать сеть caddy"
-        V6_GATEWAY=1
-    }
-elif [ "$(docker network inspect caddy --format '{{.EnableIPv6}}')" != "true" ]; then
-    V6_GATEWAY=1
-fi
-if docker ps --format '{{.Image}}' | grep -q caddy-docker-proxy; then
-    say "caddy-docker-proxy уже работает"
-else
-    say "Поднимаю caddy-docker-proxy (TLS и сертификаты)"
-    mkdir -p /srv/caddy
-    # Образ закреплен digest'ом рядом с тегом: у caddy сокет Docker, и тег,
-    # переехавший на новую сборку, не должен незаметно его подменить. Новый
-    # digest - отдельная проверенная правка, здесь и в docs/install.ru.md.
-    cat > /srv/caddy/compose.yml <<'YML'
-services:
-  caddy:
-    image: lucaslorentz/caddy-docker-proxy:2.13-alpine@sha256:3e6cf4a6382da0cd14108a69929d7f8cc59e9a59cae4c9795071fa392ffa8036
-    restart: unless-stopped
-    logging:
-      driver: json-file
-      options: {max-size: "10m", max-file: "3"}
-    ports: ["80:80", "443:443"]
-    environment:
-      CADDY_INGRESS_NETWORKS: caddy
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock:ro
-      - ./data:/data
-    networks: [caddy]
-networks:
-  caddy:
-    external: true
-YML
-    (cd /srv/caddy && docker compose up -d >/dev/null) || die "caddy не поднялся"
-fi
-
 # ver_lt A B: версия A раньше B (v1.2.3, v1.2.3-rc1). Пре-релиз раньше выпуска
 # той же базы; sort -V сам ставил бы 1.1.0 раньше 1.1.0-rc1.
 ver_lt() {
@@ -244,7 +232,7 @@ ver_lt() {
     [ "$(printf '%s\n%s\n' "$_ab" "$_bb" | sort -V | head -n 1)" = "$_ab" ]
 }
 
-# -- 4b. Бэкап перед повторным запуском --------------------------------------
+# -- 4. Бэкап перед повторным запуском --------------------------------------
 # Повторный запуск - это обновление: код переходит на последний выпуск (или
 # main), а бэкенд при старте переводит базу миграциями. Как и ops/update.sh,
 # он начинается с бэкапа, и без бэкапа ничего не меняется.
@@ -279,6 +267,11 @@ if [ -f "$DIR/.env" ]; then
             # </dev/null: под "curl | sh" сам скрипт идет по stdin.
             (cd "$DIR" && SEKVYR_APP="$DIR" ops/backup.sh </dev/null) || rc=$?
             [ "$rc" = "0" ] && break
+            # 74 - бэкап снят, не уехала только его копия на другую машину.
+            if [ "$rc" = "74" ]; then
+                say "ВНИМАНИЕ: бэкап снят, но копия на другую машину не уехала (причина выше). Продолжаю"
+                break
+            fi
             # 75 - идет ночной бэкап: ждем его и делаем свой.
             if [ "$rc" = "75" ] && [ $tries -lt 60 ]; then
                 tries=$((tries + 1))
@@ -343,36 +336,135 @@ if [ "$BUILD" = "0" ]; then
     esac
 fi
 
+STABLE_TAGS="$(git tag -l 'v*' --sort=-v:refname | grep -E '^v[0-9]+[.][0-9]+[.][0-9]+$' || true)"
+LATEST="$(printf '%s\n' "$STABLE_TAGS" | head -n 1)"
+if [ "$BUILD" = "0" ] && [ -z "$LATEST" ]; then
+    say "Выпусков в репозитории еще нет, собираю из исходников"
+    BUILD=1
+fi
+
+if [ "$BUILD" = "1" ]; then
+    COMPOSE_LIST="compose.yml:compose.caddy.yml"
+else
+    COMPOSE_LIST="compose.yml:compose.ghcr.yml:compose.caddy.yml"
+fi
+if [ -f .env ] && grep -q '^COMPOSE_FILE=' .env; then
+    # Свои оверлеи (install.md советует дописывать их сюда) остаются в конце
+    # списка: скрипт заменяет только свои файлы. Кавычки и комментарий в конце
+    # строки - не имена файлов; файл, которого уже нет, ломал бы любой вызов
+    # docker compose, поэтому он убирается.
+    OLD_LIST=$(grep -m1 '^COMPOSE_FILE=' .env | cut -d= -f2- | sed -e 's/[[:space:]][[:space:]]*#.*$//' | tr -d "\"'")
+    for f in $(echo "$OLD_LIST" | tr ':' ' '); do
+        case "${f#./}" in
+            compose.yml|compose.ghcr.yml|compose.caddy.yml) ;;
+            *)
+                if [ -f "$f" ]; then
+                    COMPOSE_LIST="$COMPOSE_LIST:$f"
+                else
+                    say "COMPOSE_FILE: файла $f нет, он убран из списка"
+                fi ;;
+        esac
+    done
+fi
+FILES=$(printf -- '-f %s ' $(echo "$COMPOSE_LIST" | tr ':' ' '))
+
+# pull_image ОБРАЗ: 0 - образ есть на этой машине, 1 - в реестре его нет (метка
+# выпуска стоит, а образы еще не опубликованы), 2 - остальное, прежде всего
+# сеть. Метка версии не переезжает, и образ, который уже лежит на диске, ровно
+# тот, что нужен.
+pull_image() {
+    docker image inspect "$1" >/dev/null 2>&1 </dev/null && return 0
+    PULL_ERROR=$(docker pull -q "$1" 2>&1 >/dev/null </dev/null) && return 0
+    case "$PULL_ERROR" in
+        *"not found"*|*"manifest unknown"*|*denied*|*unauthorized*) return 1 ;;
+        *) return 2 ;;
+    esac
+}
+
+# Образы панели в выпуске. Для новой установки - как их называют compose-файлы
+# этого выпуска. Для стоящей - как их видит compose вместе с её .env и своими
+# оверлеями: оверлей может подменить образ.
+release_images() {
+    _base="$(git show "$1:compose.yml" 2>/dev/null)" &&
+        _released="$(git show "$1:compose.ghcr.yml" 2>/dev/null)" || return 1
+    printf '%s\n' "$_base" "$_released" | sed -n -e "s/[$]{SEKVYR_IMAGE_TAG:-latest}/${1#v}/" -e 's/^ *image: *//p'
+}
+installed_images() {
+    { SEKVYR_IMAGE_TAG="${1#v}" docker compose $FILES config backend frontend </dev/null &&
+        printf '\n# compose-config-complete\n'; } | awk '
+        /^services:$/ { services = 1; next }
+        /^[^ ]/ { services = 0 }
+        services && /^  [^ ]/ { service = $1 }
+        services && service == "backend:" && /^    image: / { backend = $2 }
+        services && service == "frontend:" && /^    image: / { frontend = $2 }
+        /^# compose-config-complete$/ { complete = 1 }
+        END {
+            if (!complete || backend == "" || frontend == "") exit 1
+            print backend
+            print frontend
+        }
+    '
+}
+pull_release() {
+    if [ -f .env ]; then
+        IMAGES="$(installed_images "$1")" ||
+            die "не удалось определить образы панели в конфигурации Compose, ничего не изменено: смотрите docker compose config в $DIR"
+        printf '%s\n' "$IMAGES" | awk -v suffix=":${1#v}" '
+            /@/ || substr($0, length($0) - length(suffix) + 1) != suffix { exit 1 }
+        ' || die "оверлей из COMPOSE_FILE закрепляет образы панели ($(echo $IMAGES)): $1 обновил бы код, но не саму панель. Ничего не изменено. Установка, закрепленная по дайджесту, обновляется по docs/panel-rc.md"
+    else
+        IMAGES="$(release_images "$1")" && [ -n "$IMAGES" ] || return 1
+    fi
+    for _image in $IMAGES; do
+        pull_image "$_image" || return
+    done
+}
+
 # Выпущенные образы и код рядом с ними должны быть одной версии: compose-файлы,
 # миграции и скрипты берутся из репозитория, сама панель - из образа. Поэтому
-# репозиторий переключается на последний выпуск. Сборка из исходников берет
-# ветку main как есть.
+# репозиторий переключается на тот выпуск, чьи образы уже здесь: сначала
+# скачиваются они, и до этого не меняются ни код, ни .env. Образы выпуска
+# появляются позже его метки; новая панель тогда ставится из предыдущего
+# выпуска, а стоящая остается на своем. Сборка из исходников берет main как есть.
+TAG=""
 if [ "$BUILD" = "0" ]; then
-    TAG="$(git tag -l 'v*' --sort=-v:refname | grep -E '^v[0-9]+[.][0-9]+[.][0-9]+$' | head -n 1)"
-    if [ -z "$TAG" ]; then
-        say "Выпусков в репозитории еще нет, собираю из исходников"
-        BUILD=1
-    else
+    CUR="$(git describe --tags --exact-match --match 'v[0-9]*' 2>/dev/null || true)"
+    CANDIDATES="$STABLE_TAGS"
+    FLOOR=""
+    # Установка с данными назад не уходит: база уже на её схеме. Пустая (первый
+    # запуск оборвался) может начать с любого выпуска.
+    if [ -f .env ] && [ "${DATABASE_STATE:-}" != "empty" ]; then
+        if [ -z "$CUR" ]; then
+            CUR="v$(grep -m1 '^SEKVYR_IMAGE_TAG=' .env | cut -d= -f2-)"
+            git rev-parse -q --verify "refs/tags/$CUR^{commit}" >/dev/null 2>&1 || CUR="$LATEST"
+        fi
+        FLOOR="$CUR"
         # Повторный запуск установки на пре-релизе (v1.1.0-rc1) там и
         # остается: последний выпуск старше, а код назад под уже переведенной
-        # базой ломает панель. Только для уже стоящей установки (.env есть) и
-        # только если метка - и правда другой коммит: свежий клон main с меткой
-        # rc на конце получает выпуск.
-        CUR="$(git describe --tags --exact-match --match 'v[0-9]*' 2>/dev/null || true)"
-        if [ -f .env ] && [ -n "$CUR" ] \
-            && [ "$(git rev-parse "$CUR^{commit}")" != "$(git rev-parse "$TAG^{commit}")" ] \
-            && ver_lt "$TAG" "$CUR"; then
-            say "Установка на $CUR, это новее последнего выпуска $TAG: так и оставляю"
-            TAG="$CUR"
-        else
-            git checkout -q "$TAG" || die "не удалось переключиться на $TAG"
-            say "Выпуск $TAG"
+        # базой ломает панель.
+        if [ "$(git rev-parse "$CUR^{commit}")" != "$(git rev-parse "$LATEST^{commit}")" ] && ver_lt "$LATEST" "$CUR"; then
+            say "Установка на $CUR, это новее последнего выпуска $LATEST: так и оставляю"
+            CANDIDATES="$CUR"
         fi
     fi
-fi
-if [ "$BUILD" = "1" ]; then
-    git checkout -q main 2>/dev/null || true
-    git pull -q --ff-only || die "git pull не прошел"
+    n=0
+    for _tag in $CANDIDATES; do
+        n=$((n + 1))
+        [ $n -le 5 ] || break
+        if [ -n "$FLOOR" ] && ver_lt "$_tag" "$FLOOR"; then break; fi
+        say "Выпуск $_tag: скачиваю образы"
+        rc=0
+        pull_release "$_tag" || rc=$?
+        if [ "$rc" = "0" ]; then
+            TAG="$_tag"
+            break
+        fi
+        [ "$rc" = "1" ] ||
+            die "образы $_tag не скачались, ничего не изменено. Проверьте, что сервер достает до ghcr.io и docker.io, или соберите панель здесь с --build. Ответ Docker: $PULL_ERROR"
+        say "Образы $_tag еще не опубликованы"
+    done
+    [ -n "$TAG" ] || die "нет выпуска с опубликованными образами, ничего не изменено. Повторите позже или соберите панель здесь с --build"
+    [ "$TAG" = "$LATEST" ] || say "Беру $TAG"
 fi
 
 # Сборке из исходников нужно около 2 ГБ: с меньшим объемом ее посреди
@@ -384,14 +476,99 @@ if [ "$BUILD" = "1" ]; then
     fi
 fi
 
-# -- 6. Настройки ------------------------------------------------------------
-if [ "$BUILD" = "1" ]; then
-    COMPOSE_LIST="compose.yml:compose.caddy.yml"
-else
-    COMPOSE_LIST="compose.yml:compose.ghcr.yml:compose.caddy.yml"
+# -- 6. Caddy ----------------------------------------------------------------
+# Сеть caddy заводится с IPv6. Без него Docker пропускает соединения по IPv6
+# через свой прокси, и caddy видит вместо клиента шлюз моста: белый список
+# админки не пускает никого, кто пришел по IPv6, а журнал и лимит входа видят у
+# всех них один адрес. С IPv6 в сети Docker пробрасывает их через ip6tables, и
+# до caddy доходит настоящий адрес. Подсеть IPv6 Docker 27 и новее выбирает сам.
+V6_GATEWAY=0
+if ! docker network inspect caddy >/dev/null 2>&1; then
+    docker network create --ipv6 caddy >/dev/null 2>&1 || {
+        docker network create caddy >/dev/null || die "не удалось создать сеть caddy"
+        V6_GATEWAY=1
+    }
+elif [ "$(docker network inspect caddy --format '{{.EnableIPv6}}')" != "true" ]; then
+    V6_GATEWAY=1
 fi
-FILES=$(printf -- '-f %s ' $(echo "$COMPOSE_LIST" | tr ':' ' '))
+# caddy и панель встречаются в отдельной сети. Сеть caddy общая для всех сайтов
+# за этим caddy, и контейнер из нее достал бы до панели мимо caddy: мимо белого
+# списка и с любым адресом клиента в X-Forwarded-For на свой выбор. Сеть получает
+# только caddy, поднятый здесь. Уже работающий caddy скрипт не трогает, и панель
+# подключается к нему по-прежнему.
+EDGE=sekvyr-edge
+if caddy_running; then
+    say "caddy-docker-proxy уже работает"
+else
+    docker network inspect "$EDGE" >/dev/null 2>&1 || docker network create --internal "$EDGE" >/dev/null ||
+        die "не удалось создать сеть $EDGE"
+    if [ -n "$CADDY_FILE" ]; then
+        say "Поднимаю caddy по готовому $CADDY_DIR/$CADDY_FILE"
+    else
+        # caddy того же выпуска, что и панель. У caddy сокет Docker, поэтому
+        # образ закреплен digest'ом рядом с тегом: тег, переехавший позже, не
+        # должен незаметно его подменить. У выпусков до 1.2.5 такого образа нет,
+        # тогда берется исходный, закрепленный так же.
+        CADDY_REPO=ghcr.io/mihsergeev/sekvyr-caddy
+        CADDY_IMAGE=lucaslorentz/caddy-docker-proxy:2.13-alpine@sha256:3e6cf4a6382da0cd14108a69929d7f8cc59e9a59cae4c9795071fa392ffa8036
+        CADDY_TAG="${TAG:-$LATEST}"
+        if [ -n "$CADDY_TAG" ] && pull_image "$CADDY_REPO:${CADDY_TAG#v}"; then
+            CADDY_DIGEST="$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' \
+                "$CADDY_REPO:${CADDY_TAG#v}" </dev/null | sed -n "s|^$CADDY_REPO@||p" | head -n 1)"
+            CADDY_IMAGE="$CADDY_REPO:${CADDY_TAG#v}${CADDY_DIGEST:+@$CADDY_DIGEST}"
+        else
+            say "Образа $CADDY_REPO для ${CADDY_TAG:-этой версии} нет: беру исходный caddy-docker-proxy 2.13, закрепленный по digest. Это более старая сборка, как перейти на выпущенную позже - в docs/install.ru.md"
+        fi
+        say "Поднимаю caddy (TLS и сертификаты): $CADDY_IMAGE"
+        mkdir -p "$CADDY_DIR"
+        cat > "$CADDY_DIR/compose.yml" <<YML
+services:
+  caddy:
+    image: $CADDY_IMAGE
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+    ports: ["80:80", "443:443"]
+    environment:
+      CADDY_INGRESS_NETWORKS: caddy,$EDGE
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./data:/data
+    networks: [caddy, $EDGE]
+networks:
+  caddy:
+    external: true
+  $EDGE:
+    external: true
+YML
+    fi
+    (cd "$CADDY_DIR" && docker compose up -d >/dev/null </dev/null) || die "caddy не поднялся"
+fi
+case ",$(docker ps --format '{{.Image}} {{.Networks}}' | grep -E "^[^ ]*($CADDY_IMAGES)" | cut -d' ' -f2- | tr '\n ' ',,')" in
+    *",$EDGE,"*) CADDY_NETWORK="$EDGE" ;;
+    *) CADDY_NETWORK=caddy ;;
+esac
 
+# -- 7. Код выпуска ----------------------------------------------------------
+# Образы уже здесь, теперь переходит код. Выпуск может поменять compose-файл:
+# если после этого запустились бы не те образы, что скачаны выше, или сеть
+# стала бы небезопасной, код возвращается назад.
+if [ "$BUILD" = "1" ]; then
+    git checkout -q main 2>/dev/null || true
+    git pull -q --ff-only || die "git pull не прошел"
+else
+    BEFORE="$(git symbolic-ref -q --short HEAD || git rev-parse HEAD)"
+    git checkout -q "$TAG" || die "не удалось переключиться на $TAG"
+    if [ -f .env ]; then
+        if [ "$(installed_images "$TAG")" != "$IMAGES" ] || ! SEKVYR_LANG=ru python3 -c "$NETWORK_CHECK" $FILES; then
+            git checkout -q "$BEFORE" || true
+            die "compose-файлы $TAG не подходят этой установке (причина выше): прежний код возвращен, .env и контейнеры не изменены"
+        fi
+    fi
+fi
+
+# -- 8. Настройки ------------------------------------------------------------
 if [ -f .env ]; then
     say ".env уже есть — оставляю как есть"
     FRESH=0
@@ -415,7 +592,7 @@ else
     # середине (нет openssl, Ctrl-C), оставлял .env с пустыми секретами, и
     # следующий принимал его за готовый.
     cp .env.example .env.new
-    # Права сразу, до первого секрета: sed -i их сохраняет, а окно, когда пароли
+    # Права сразу, до первого секрета, и set_env их сохраняет: окно, когда пароли
     # лежат с правами по umask, на общей машине кто-нибудь да застанет.
     chmod 600 .env.new
     # Пока прогон не дошел до итогового экрана, пароль владельца считается
@@ -423,12 +600,15 @@ else
     # оставил бы панель, пароль от которой никому не показали.
     mkdir -p secret && : > secret/owner-unshown
     ADMIN_PW=$(openssl rand -base64 18)
-    # В замене sed особые \, & и разделитель |: "a|b" ломал команду, а "&"
-    # вставлял обратно прежнюю строку. Здесь они экранируются.
+    # Значение уходит в awk через его окружение, а не аргументом: командная
+    # строка видна в ps любому пользователю сервера, а здесь пароли. И awk
+    # берет его как есть, экранировать ничего не нужно.
     set_env() {
         case "$2" in *"$NL"*|*"$CR"*) die "$1: значение должно быть одной строкой" ;; esac
-        _val=$(printf '%s' "$2" | sed 's/[\\|&]/\\&/g')
-        sed -i "s|^$1=.*|$1=$_val|" .env.new
+        (umask 077 && SET_NAME="$1" SET_VALUE="$2" awk '
+            index($0, ENVIRON["SET_NAME"] "=") == 1 { print ENVIRON["SET_NAME"] "=" ENVIRON["SET_VALUE"]; next }
+            { print }
+        ' .env.new > .env.next) && mv .env.next .env.new || die "не удалось записать .env"
     }
     set_env SEKVYR_ADMIN_PASSWORD "$ADMIN_PW"
     set_env SEKVYR_JWT_SECRET "$(openssl rand -hex 32)"
@@ -436,6 +616,7 @@ else
     set_env SEKVYR_DOMAIN "$DOMAIN"
     set_env SEKVYR_PANEL_URL "https://$DOMAIN"
     set_env SEKVYR_ALLOW_IPS "$ALLOW_IPS"
+    set_env SEKVYR_CADDY_NETWORK "$CADDY_NETWORK"
     set_env SEKVYR_TIMEZONE "$TZONE"
     set_env SEKVYR_LANG ru
     # Здесь перед бэкендом ДВА прокси (caddy и nginx фронтенда). При неверном
@@ -447,23 +628,6 @@ else
 fi
 
 if grep -q '^COMPOSE_FILE=' .env; then
-    # Свои оверлеи (install.md советует дописывать их сюда) остаются в конце
-    # списка: скрипт заменяет только свои файлы. Кавычки и комментарий в конце
-    # строки - не имена файлов; файл, которого уже нет, ломал бы любой вызов
-    # docker compose, поэтому он убирается.
-    OLD_LIST=$(grep -m1 '^COMPOSE_FILE=' .env | cut -d= -f2- | sed -e 's/[[:space:]][[:space:]]*#.*$//' | tr -d "\"'")
-    for f in $(echo "$OLD_LIST" | tr ':' ' '); do
-        case "${f#./}" in
-            compose.yml|compose.ghcr.yml|compose.caddy.yml) ;;
-            *)
-                if [ -f "$f" ]; then
-                    COMPOSE_LIST="$COMPOSE_LIST:$f"
-                else
-                    say "COMPOSE_FILE: файла $f нет, он убран из списка"
-                fi ;;
-        esac
-    done
-    FILES=$(printf -- '-f %s ' $(echo "$COMPOSE_LIST" | tr ':' ' '))
     sed -i "s|^COMPOSE_FILE=.*|COMPOSE_FILE=$COMPOSE_LIST|" .env
 else
     printf 'COMPOSE_FILE=%s\n' "$COMPOSE_LIST" >> .env
@@ -481,17 +645,15 @@ if [ "$BUILD" = "0" ]; then
     fi
 fi
 
-# -- 7. Запуск ---------------------------------------------------------------
+# -- 9. Запуск ---------------------------------------------------------------
 SEKVYR_LANG=ru python3 -c "$NETWORK_CHECK" || die "Проверка сети Docker не прошла, панель не запущена"
 if [ "$BUILD" = "1" ]; then
     say "Собираю образы (несколько минут, нужно около 2 ГБ памяти)"
     docker compose $FILES up -d --build || die "сборка не прошла"
 else
-    say "Беру выпущенные образы"
-    # --pull missing, а не always: тег версии не меняется, и образ, который уже
-    # лежит на диске, ровно тот, что нужен.
+    say "Запускаю панель"
     docker compose $FILES up -d --pull missing ||
-        die "панель не поднялась. Если не скачались образы, запустите ту же команду с --build: панель соберется здесь из исходников"
+        die "панель не поднялась, причина выше. Её журнал: docker compose logs --tail=50 в $DIR"
 fi
 
 say "Жду ответа панели"
@@ -513,8 +675,18 @@ while [ $i -lt 90 ]; do
     i=$((i + 1))
     sleep 2
 done
+# Панель должна отвечать той версией, которую только что поставили. Оверлей,
+# подменивший образ, оставляет прежнюю панель рядом с новым кодом.
+RUNNING=""
+if [ "$ready" = "1" ]; then
+    RUNNING=$(docker compose $FILES exec -T backend python -c \
+        "import json, urllib.request; print(json.load(urllib.request.urlopen('http://localhost:8000/api/health', timeout=3)).get('version', ''))" \
+        </dev/null 2>/dev/null || true)
+fi
+WRONG=0
+if [ "$BUILD" = "0" ] && [ -n "$RUNNING" ] && [ "$RUNNING" != "${TAG#v}" ]; then WRONG=1; fi
 
-# -- 8. Обслуживание ---------------------------------------------------------
+# -- 10. Обслуживание --------------------------------------------------------
 # Бэкапы и сторож ставятся сразу, а не "потом": потом не наступает, а панель с
 # чужими секретами без бэкапов хуже, чем её отсутствие. Расписание запускает
 # скрипты прямо из каталога панели: обновление панели обновляет и их, второй
@@ -592,7 +764,9 @@ if [ "$V6_GATEWAY" = "1" ] && ip -6 addr show scope global 2>/dev/null | grep -q
 fi
 printf '\033[32m════════════════════════════════════════════════════════\033[0m\n\n'
 if [ "$SHOW_NEXT" = "0" ]; then
-    printf 'Панель обновлена: данные, ключи и настройки прежние.\n'
+    [ "$ready" = "1" ] || die "обновление не закончено: панель не отвечает. Смотрите docker compose logs --tail=50 backend в $DIR"
+    [ "$WRONG" = "0" ] || die "панель отвечает версией $RUNNING, а не ${TAG#v}: что-то подменяет её образы. Сверьте docker compose config --images в $DIR"
+    printf 'Панель обновлена%s: данные, ключи и настройки прежние.\n' "${RUNNING:+, версия $RUNNING}"
     printf 'Если сейф открывается долями или своим ключом, откройте его в "Сейфе":\n'
     printf 'после перезапуска панель ждет запертой.\n\n'
     return 0

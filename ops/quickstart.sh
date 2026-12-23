@@ -3,9 +3,9 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/mihsergeev/Sekvyr/main/ops/quickstart.sh | sudo sh
 #
-# What it does: installs Docker (if missing), brings up caddy-docker-proxy for
-# TLS, clones the repository, generates the secrets, starts the panel from the
-# released images (or builds it from source with --build and on non-amd64),
+# What it does: installs Docker (if missing), clones the repository, pulls the
+# released images (or builds the panel from source with --build and on
+# non-amd64), brings up caddy for TLS, generates the secrets, starts the panel,
 # sets up nightly encrypted backups and an out-of-container watchdog, then prints
 # the address and the owner password.
 #
@@ -105,13 +105,36 @@ cd / || die "could not change to /"
 # -- 1. Ports ----------------------------------------------------------------
 # Caddy needs 80/443 for the certificate. Checked before installing anything:
 # a machine that cannot host the panel should not be left with Docker on it.
+#
+# A port taken by a container is fine only when that container is our caddy
+# (or the caddy-docker-proxy it is built from): any other one, someone's own
+# web server or VPN, keeps the port, and a second caddy could not start.
+CADDY_DIR="${SEKVYR_CADDY_DIR:-/srv/caddy}"
+CADDY_IMAGES='caddy-docker-proxy|sekvyr-caddy'
 for port in 80 443; do
     if ss -lnt 2>/dev/null | awk '{print $4}' | grep -qE "[:.]$port\$"; then
         { command -v docker >/dev/null 2>&1 &&
-          docker ps --format '{{.Ports}}' 2>/dev/null | grep -q ":$port->"; } ||
-            die "port $port is taken by another process — free it and try again"
+          docker ps --format '{{.Image}} {{.Ports}}' 2>/dev/null |
+              grep -E "^[^ ]*($CADDY_IMAGES)" | grep -q ":$port->"; } ||
+            die "port $port is taken, and not by caddy-docker-proxy: free it and try again. To put the panel behind a proxy of your own, see 'Behind your own HTTPS proxy' in docs/install.md"
     fi
 done
+
+# /srv/caddy may hold somebody's own caddy. Its files are never overwritten,
+# and the script says so now, before it changes anything.
+caddy_running() {
+    command -v docker >/dev/null 2>&1 &&
+        docker ps --format '{{.Image}}' 2>/dev/null | grep -qE "$CADDY_IMAGES"
+}
+CADDY_FILE=""
+if ! caddy_running; then
+    for f in compose.yaml compose.yml docker-compose.yaml docker-compose.yml; do
+        [ -e "$CADDY_DIR/$f" ] || continue
+        sed 's/#.*$//' "$CADDY_DIR/$f" | grep -qE "image:.*($CADDY_IMAGES)" ||
+            die "$CADDY_DIR/$f describes something else, not caddy-docker-proxy: nothing was changed. Move that directory away, or put the panel behind your own proxy (docs/install.md)"
+        CADDY_FILE="$f"
+    done
+fi
 
 # -- 2. Docker ---------------------------------------------------------------
 if command -v docker >/dev/null 2>&1; then
@@ -167,6 +190,16 @@ if [ ! -f "$DIR/.env" ]; then
     fi
 fi
 
+# The same trap for caddy: compose would take containers of another project
+# that happens to have the same name for its own, and replace them.
+if ! caddy_running; then
+    OTHER_CADDY="$(docker ps -a --filter "label=com.docker.compose.project=$(compose_name "$CADDY_DIR")" \
+        --format '{{.Label "com.docker.compose.project.working_dir"}}' 2>/dev/null |
+        grep -vxF "$CADDY_DIR" | head -n 1 || true)"
+    [ -z "$OTHER_CADDY" ] ||
+        die "containers of $OTHER_CADDY use the docker compose project name $(compose_name "$CADDY_DIR"), the one our caddy would take: starting it would replace them. Nothing was changed"
+fi
+
 # -- 3. Domain ---------------------------------------------------------------
 # What was asked for on the command line: on a repeat run .env wins, and the
 # difference has to be said out loud rather than printed as the new address.
@@ -182,52 +215,6 @@ if [ -z "$DOMAIN" ]; then
     say "No domain given, using $DOMAIN"
 else
     say "Domain: $DOMAIN"
-fi
-
-# -- 4. Caddy ----------------------------------------------------------------
-# The caddy network is created with IPv6. Without it Docker passes IPv6
-# connections through its own userland proxy, and caddy sees the bridge gateway
-# instead of the client: the admin allow-list refuses every IPv6 client, and the
-# audit log and the login limiter see one address for all of them. With IPv6 on
-# the network Docker forwards them with ip6tables, and the real address reaches
-# caddy. Docker 27 and newer picks the IPv6 subnet by itself.
-V6_GATEWAY=0
-if ! docker network inspect caddy >/dev/null 2>&1; then
-    docker network create --ipv6 caddy >/dev/null 2>&1 || {
-        docker network create caddy >/dev/null || die "could not create the caddy network"
-        V6_GATEWAY=1
-    }
-elif [ "$(docker network inspect caddy --format '{{.EnableIPv6}}')" != "true" ]; then
-    V6_GATEWAY=1
-fi
-if docker ps --format '{{.Image}}' | grep -q caddy-docker-proxy; then
-    say "caddy-docker-proxy is already running"
-else
-    say "Starting caddy-docker-proxy (TLS and certificates)"
-    mkdir -p /srv/caddy
-    # The image is pinned by digest next to its tag: caddy holds the Docker
-    # socket, and a tag moved upstream must not change it unnoticed. A new
-    # digest is a reviewed change here and in docs/install.md.
-    cat > /srv/caddy/compose.yml <<'YML'
-services:
-  caddy:
-    image: lucaslorentz/caddy-docker-proxy:2.13-alpine@sha256:3e6cf4a6382da0cd14108a69929d7f8cc59e9a59cae4c9795071fa392ffa8036
-    restart: unless-stopped
-    logging:
-      driver: json-file
-      options: {max-size: "10m", max-file: "3"}
-    ports: ["80:80", "443:443"]
-    environment:
-      CADDY_INGRESS_NETWORKS: caddy
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock:ro
-      - ./data:/data
-    networks: [caddy]
-networks:
-  caddy:
-    external: true
-YML
-    (cd /srv/caddy && docker compose up -d >/dev/null) || die "caddy failed to start"
 fi
 
 # ver_lt A B: version A comes before B (v1.2.3, v1.2.3-rc1). A pre-release
@@ -246,7 +233,7 @@ ver_lt() {
     [ "$(printf '%s\n%s\n' "$_ab" "$_bb" | sort -V | head -n 1)" = "$_ab" ]
 }
 
-# -- 4b. Backup before a rerun ------------------------------------------------
+# -- 4. Backup before a rerun ------------------------------------------------
 # A rerun is an update: the code moves to the latest release (or main), and
 # the backend migrates the database when it starts. Like ops/update.sh, it
 # begins with a backup, and without one nothing is changed.
@@ -282,6 +269,11 @@ if [ -f "$DIR/.env" ]; then
             # </dev/null: under "curl | sh" the script itself arrives on stdin.
             (cd "$DIR" && SEKVYR_APP="$DIR" ops/backup.sh </dev/null) || rc=$?
             [ "$rc" = "0" ] && break
+            # 74: the backup is here, only its offsite copy did not go out.
+            if [ "$rc" = "74" ]; then
+                say "WARNING: the backup was taken, but its copy did not reach the other machine (see above). Continuing"
+                break
+            fi
             # 75: the nightly backup is running, wait for it and take our own.
             if [ "$rc" = "75" ] && [ $tries -lt 60 ]; then
                 tries=$((tries + 1))
@@ -346,37 +338,136 @@ if [ "$BUILD" = "0" ]; then
     esac
 fi
 
+STABLE_TAGS="$(git tag -l 'v*' --sort=-v:refname | grep -E '^v[0-9]+[.][0-9]+[.][0-9]+$' || true)"
+LATEST="$(printf '%s\n' "$STABLE_TAGS" | head -n 1)"
+if [ "$BUILD" = "0" ] && [ -z "$LATEST" ]; then
+    say "No releases in the repository yet, building from source"
+    BUILD=1
+fi
+
+if [ "$BUILD" = "1" ]; then
+    COMPOSE_LIST="compose.yml:compose.caddy.yml"
+else
+    COMPOSE_LIST="compose.yml:compose.ghcr.yml:compose.caddy.yml"
+fi
+if [ -f .env ] && grep -q '^COMPOSE_FILE=' .env; then
+    # Overlays of your own (install.md suggests adding them here) stay at the
+    # end of the list: the script replaces only its own files. Quotes and a
+    # comment at the end of the line are not file names; a file that is gone
+    # would break every docker compose call, so it is left out.
+    OLD_LIST=$(grep -m1 '^COMPOSE_FILE=' .env | cut -d= -f2- | sed -e 's/[[:space:]][[:space:]]*#.*$//' | tr -d "\"'")
+    for f in $(echo "$OLD_LIST" | tr ':' ' '); do
+        case "${f#./}" in
+            compose.yml|compose.ghcr.yml|compose.caddy.yml) ;;
+            *)
+                if [ -f "$f" ]; then
+                    COMPOSE_LIST="$COMPOSE_LIST:$f"
+                else
+                    say "COMPOSE_FILE: $f is not there, left out of the list"
+                fi ;;
+        esac
+    done
+fi
+FILES=$(printf -- '-f %s ' $(echo "$COMPOSE_LIST" | tr ':' ' '))
+
+# pull_image REF: 0 - the image is on this machine, 1 - the registry has no such
+# image (the release is tagged but not published yet), 2 - anything else, the
+# network above all. A version tag never moves, so an image already on disk is
+# the one needed.
+pull_image() {
+    docker image inspect "$1" >/dev/null 2>&1 </dev/null && return 0
+    PULL_ERROR=$(docker pull -q "$1" 2>&1 >/dev/null </dev/null) && return 0
+    case "$PULL_ERROR" in
+        *"not found"*|*"manifest unknown"*|*denied*|*unauthorized*) return 1 ;;
+        *) return 2 ;;
+    esac
+}
+
+# Images of the panel in a release. For a new installation, as the compose files
+# of that release name them. For an existing one, as compose resolves them
+# together with its .env and its own overlays: an overlay may replace an image.
+release_images() {
+    _base="$(git show "$1:compose.yml" 2>/dev/null)" &&
+        _released="$(git show "$1:compose.ghcr.yml" 2>/dev/null)" || return 1
+    printf '%s\n' "$_base" "$_released" | sed -n -e "s/[$]{SEKVYR_IMAGE_TAG:-latest}/${1#v}/" -e 's/^ *image: *//p'
+}
+installed_images() {
+    { SEKVYR_IMAGE_TAG="${1#v}" docker compose $FILES config backend frontend </dev/null &&
+        printf '\n# compose-config-complete\n'; } | awk '
+        /^services:$/ { services = 1; next }
+        /^[^ ]/ { services = 0 }
+        services && /^  [^ ]/ { service = $1 }
+        services && service == "backend:" && /^    image: / { backend = $2 }
+        services && service == "frontend:" && /^    image: / { frontend = $2 }
+        /^# compose-config-complete$/ { complete = 1 }
+        END {
+            if (!complete || backend == "" || frontend == "") exit 1
+            print backend
+            print frontend
+        }
+    '
+}
+pull_release() {
+    if [ -f .env ]; then
+        IMAGES="$(installed_images "$1")" ||
+            die "could not read the panel images from the Compose configuration, nothing was changed: see docker compose config in $DIR"
+        printf '%s\n' "$IMAGES" | awk -v suffix=":${1#v}" '
+            /@/ || substr($0, length($0) - length(suffix) + 1) != suffix { exit 1 }
+        ' || die "an overlay in COMPOSE_FILE pins the panel images ($(echo $IMAGES)), so $1 would update the code but not the panel. Nothing was changed. An installation pinned by digest is updated as docs/panel-rc.md describes"
+    else
+        IMAGES="$(release_images "$1")" && [ -n "$IMAGES" ] || return 1
+    fi
+    for _image in $IMAGES; do
+        pull_image "$_image" || return
+    done
+}
+
 # The released images and the code next to them must be of one version: the
 # compose files, migrations and scripts come from the repository, the panel
-# itself from the image. So the repository is switched to the latest release.
-# A build from source takes the main branch as it is.
+# itself from the image. So the repository is switched to the release whose
+# images are here: they are pulled first, and until then neither the code nor
+# .env changes. A release gets its images some time after its tag; a new panel
+# is then installed from the release before it, and an existing one stays where
+# it is. A build from source takes the main branch as it is.
+TAG=""
 if [ "$BUILD" = "0" ]; then
-    TAG="$(git tag -l 'v*' --sort=-v:refname | grep -E '^v[0-9]+[.][0-9]+[.][0-9]+$' | head -n 1)"
-    if [ -z "$TAG" ]; then
-        say "No releases in the repository yet, building from source"
-        BUILD=1
-    else
+    CUR="$(git describe --tags --exact-match --match 'v[0-9]*' 2>/dev/null || true)"
+    CANDIDATES="$STABLE_TAGS"
+    FLOOR=""
+    # An installation with data never goes back: the database is already on its
+    # schema. An empty one (the first run broke off) may start on any release.
+    if [ -f .env ] && [ "${DATABASE_STATE:-}" != "empty" ]; then
+        if [ -z "$CUR" ]; then
+            CUR="v$(grep -m1 '^SEKVYR_IMAGE_TAG=' .env | cut -d= -f2-)"
+            git rev-parse -q --verify "refs/tags/$CUR^{commit}" >/dev/null 2>&1 || CUR="$LATEST"
+        fi
+        FLOOR="$CUR"
         # A rerun of an installation on a pre-release (v1.1.0-rc1) stays
         # there: the latest release is older, and moving the code back under a
-        # migrated database breaks the panel. Only for an existing
-        # installation (.env is there) and only when the tag is really another
-        # commit: a fresh clone of main with an rc tag on its tip gets the
-        # release.
-        CUR="$(git describe --tags --exact-match --match 'v[0-9]*' 2>/dev/null || true)"
-        if [ -f .env ] && [ -n "$CUR" ] \
-            && [ "$(git rev-parse "$CUR^{commit}")" != "$(git rev-parse "$TAG^{commit}")" ] \
-            && ver_lt "$TAG" "$CUR"; then
-            say "The installation is on $CUR, newer than the latest release $TAG: keeping it"
-            TAG="$CUR"
-        else
-            git checkout -q "$TAG" || die "could not switch to $TAG"
-            say "Release $TAG"
+        # migrated database breaks the panel.
+        if [ "$(git rev-parse "$CUR^{commit}")" != "$(git rev-parse "$LATEST^{commit}")" ] && ver_lt "$LATEST" "$CUR"; then
+            say "The installation is on $CUR, newer than the latest release $LATEST: keeping it"
+            CANDIDATES="$CUR"
         fi
     fi
-fi
-if [ "$BUILD" = "1" ]; then
-    git checkout -q main 2>/dev/null || true
-    git pull -q --ff-only || die "git pull failed"
+    n=0
+    for _tag in $CANDIDATES; do
+        n=$((n + 1))
+        [ $n -le 5 ] || break
+        if [ -n "$FLOOR" ] && ver_lt "$_tag" "$FLOOR"; then break; fi
+        say "Release $_tag: pulling its images"
+        rc=0
+        pull_release "$_tag" || rc=$?
+        if [ "$rc" = "0" ]; then
+            TAG="$_tag"
+            break
+        fi
+        [ "$rc" = "1" ] ||
+            die "could not download the images of $_tag, nothing was changed. Check that the server reaches ghcr.io and docker.io, or build the panel here with --build. Docker said: $PULL_ERROR"
+        say "The images of $_tag are not published yet"
+    done
+    [ -n "$TAG" ] || die "no release with published images to install, nothing was changed. Try again later, or build the panel here with --build"
+    [ "$TAG" = "$LATEST" ] || say "Using $TAG"
 fi
 
 # A source build needs about 2 GB: with less, the OOM killer stops it halfway
@@ -388,14 +479,100 @@ if [ "$BUILD" = "1" ]; then
     fi
 fi
 
-# -- 6. Configuration --------------------------------------------------------
-if [ "$BUILD" = "1" ]; then
-    COMPOSE_LIST="compose.yml:compose.caddy.yml"
-else
-    COMPOSE_LIST="compose.yml:compose.ghcr.yml:compose.caddy.yml"
+# -- 6. Caddy ----------------------------------------------------------------
+# The caddy network is created with IPv6. Without it Docker passes IPv6
+# connections through its own userland proxy, and caddy sees the bridge gateway
+# instead of the client: the admin allow-list refuses every IPv6 client, and the
+# audit log and the login limiter see one address for all of them. With IPv6 on
+# the network Docker forwards them with ip6tables, and the real address reaches
+# caddy. Docker 27 and newer picks the IPv6 subnet by itself.
+V6_GATEWAY=0
+if ! docker network inspect caddy >/dev/null 2>&1; then
+    docker network create --ipv6 caddy >/dev/null 2>&1 || {
+        docker network create caddy >/dev/null || die "could not create the caddy network"
+        V6_GATEWAY=1
+    }
+elif [ "$(docker network inspect caddy --format '{{.EnableIPv6}}')" != "true" ]; then
+    V6_GATEWAY=1
 fi
-FILES=$(printf -- '-f %s ' $(echo "$COMPOSE_LIST" | tr ':' ' '))
+# caddy and the panel meet in a network of their own. The caddy network is shared
+# by every site behind this caddy, and a container in it could reach the panel
+# past caddy: past the allow-list, and with a client address of its own choice
+# in X-Forwarded-For. Only a caddy started here gets the network. A caddy that
+# is already running is not touched, and the panel joins it as before.
+EDGE=sekvyr-edge
+if caddy_running; then
+    say "caddy-docker-proxy is already running"
+else
+    docker network inspect "$EDGE" >/dev/null 2>&1 || docker network create --internal "$EDGE" >/dev/null ||
+        die "could not create the $EDGE network"
+    if [ -n "$CADDY_FILE" ]; then
+        say "Starting caddy as $CADDY_DIR/$CADDY_FILE describes it"
+    else
+        # caddy of the same release as the panel. caddy holds the Docker socket,
+        # so its image is pinned by digest next to the tag: a tag moved later
+        # must not change it unnoticed. Releases before 1.2.5 have no such
+        # image, then it is the upstream one, pinned the same way.
+        CADDY_REPO=ghcr.io/mihsergeev/sekvyr-caddy
+        CADDY_IMAGE=lucaslorentz/caddy-docker-proxy:2.13-alpine@sha256:3e6cf4a6382da0cd14108a69929d7f8cc59e9a59cae4c9795071fa392ffa8036
+        CADDY_TAG="${TAG:-$LATEST}"
+        if [ -n "$CADDY_TAG" ] && pull_image "$CADDY_REPO:${CADDY_TAG#v}"; then
+            CADDY_DIGEST="$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' \
+                "$CADDY_REPO:${CADDY_TAG#v}" </dev/null | sed -n "s|^$CADDY_REPO@||p" | head -n 1)"
+            CADDY_IMAGE="$CADDY_REPO:${CADDY_TAG#v}${CADDY_DIGEST:+@$CADDY_DIGEST}"
+        else
+            say "There is no $CADDY_REPO image for ${CADDY_TAG:-this version}: taking the upstream caddy-docker-proxy 2.13, pinned by digest. It is an older build; docs/install.md tells how to move to the released one later"
+        fi
+        say "Starting caddy (TLS and certificates): $CADDY_IMAGE"
+        mkdir -p "$CADDY_DIR"
+        cat > "$CADDY_DIR/compose.yml" <<YML
+services:
+  caddy:
+    image: $CADDY_IMAGE
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+    ports: ["80:80", "443:443"]
+    environment:
+      CADDY_INGRESS_NETWORKS: caddy,$EDGE
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./data:/data
+    networks: [caddy, $EDGE]
+networks:
+  caddy:
+    external: true
+  $EDGE:
+    external: true
+YML
+    fi
+    (cd "$CADDY_DIR" && docker compose up -d >/dev/null </dev/null) || die "caddy failed to start"
+fi
+case ",$(docker ps --format '{{.Image}} {{.Networks}}' | grep -E "^[^ ]*($CADDY_IMAGES)" | cut -d' ' -f2- | tr '\n ' ',,')" in
+    *",$EDGE,"*) CADDY_NETWORK="$EDGE" ;;
+    *) CADDY_NETWORK=caddy ;;
+esac
 
+# -- 7. The code of the release ----------------------------------------------
+# The images are here, so now the code moves. A release may change a compose
+# file: if the installation would then start other images than the ones pulled
+# above, or its network would become unsafe, the code goes back.
+if [ "$BUILD" = "1" ]; then
+    git checkout -q main 2>/dev/null || true
+    git pull -q --ff-only || die "git pull failed"
+else
+    BEFORE="$(git symbolic-ref -q --short HEAD || git rev-parse HEAD)"
+    git checkout -q "$TAG" || die "could not switch to $TAG"
+    if [ -f .env ]; then
+        if [ "$(installed_images "$TAG")" != "$IMAGES" ] || ! SEKVYR_LANG=en python3 -c "$NETWORK_CHECK" $FILES; then
+            git checkout -q "$BEFORE" || true
+            die "the compose files of $TAG do not fit this installation (see above): the previous code is back, .env and the containers were not changed"
+        fi
+    fi
+fi
+
+# -- 8. Configuration --------------------------------------------------------
 if [ -f .env ]; then
     say ".env already exists — leaving it as is"
     FRESH=0
@@ -419,7 +596,7 @@ else
     # halfway (no openssl, Ctrl-C) used to leave an .env with empty secrets
     # that the next run took as finished.
     cp .env.example .env.new
-    # The mode goes first, before any secret: sed -i keeps it, while a window
+    # The mode goes first, before any secret, and set_env keeps it: a window
     # with passwords under the umask mode is one someone on a shared host catches.
     chmod 600 .env.new
     # Until a run reaches the final screen, the owner password counts as unseen:
@@ -427,12 +604,15 @@ else
     # panel whose password nobody was ever shown.
     mkdir -p secret && : > secret/owner-unshown
     ADMIN_PW=$(openssl rand -base64 18)
-    # In the sed replacement \, & and the | delimiter are special: "a|b" broke
-    # the command, and "&" pasted the old line back. They are escaped here.
+    # The value goes to awk through its environment, not its arguments: the
+    # command line is visible in ps to every user of the server, and these are
+    # the passwords. awk also takes it as it is, with no characters to escape.
     set_env() {
         case "$2" in *"$NL"*|*"$CR"*) die "$1: the value must be a single line" ;; esac
-        _val=$(printf '%s' "$2" | sed 's/[\\|&]/\\&/g')
-        sed -i "s|^$1=.*|$1=$_val|" .env.new
+        (umask 077 && SET_NAME="$1" SET_VALUE="$2" awk '
+            index($0, ENVIRON["SET_NAME"] "=") == 1 { print ENVIRON["SET_NAME"] "=" ENVIRON["SET_VALUE"]; next }
+            { print }
+        ' .env.new > .env.next) && mv .env.next .env.new || die "could not write .env"
     }
     set_env SEKVYR_ADMIN_PASSWORD "$ADMIN_PW"
     set_env SEKVYR_JWT_SECRET "$(openssl rand -hex 32)"
@@ -440,6 +620,7 @@ else
     set_env SEKVYR_DOMAIN "$DOMAIN"
     set_env SEKVYR_PANEL_URL "https://$DOMAIN"
     set_env SEKVYR_ALLOW_IPS "$ALLOW_IPS"
+    set_env SEKVYR_CADDY_NETWORK "$CADDY_NETWORK"
     set_env SEKVYR_TIMEZONE "$TZONE"
     set_env SEKVYR_LANG en
     # Two proxies stand in front of the backend here (caddy and the frontend
@@ -451,23 +632,6 @@ else
 fi
 
 if grep -q '^COMPOSE_FILE=' .env; then
-    # Overlays of your own (install.md suggests adding them here) stay at the
-    # end of the list: the script replaces only its own files. Quotes and a
-    # comment at the end of the line are not file names; a file that is gone
-    # would break every docker compose call, so it is left out.
-    OLD_LIST=$(grep -m1 '^COMPOSE_FILE=' .env | cut -d= -f2- | sed -e 's/[[:space:]][[:space:]]*#.*$//' | tr -d "\"'")
-    for f in $(echo "$OLD_LIST" | tr ':' ' '); do
-        case "${f#./}" in
-            compose.yml|compose.ghcr.yml|compose.caddy.yml) ;;
-            *)
-                if [ -f "$f" ]; then
-                    COMPOSE_LIST="$COMPOSE_LIST:$f"
-                else
-                    say "COMPOSE_FILE: $f is not there, left out of the list"
-                fi ;;
-        esac
-    done
-    FILES=$(printf -- '-f %s ' $(echo "$COMPOSE_LIST" | tr ':' ' '))
     sed -i "s|^COMPOSE_FILE=.*|COMPOSE_FILE=$COMPOSE_LIST|" .env
 else
     printf 'COMPOSE_FILE=%s\n' "$COMPOSE_LIST" >> .env
@@ -485,17 +649,15 @@ if [ "$BUILD" = "0" ]; then
     fi
 fi
 
-# -- 7. Start ----------------------------------------------------------------
+# -- 9. Start ----------------------------------------------------------------
 SEKVYR_LANG=en python3 -c "$NETWORK_CHECK" || die "Docker network check failed; the panel was not started"
 if [ "$BUILD" = "1" ]; then
     say "Building the images (a few minutes, needs about 2 GB of RAM)"
     docker compose $FILES up -d --build || die "the build failed"
 else
-    say "Pulling the released images"
-    # --pull missing rather than always: a version tag does not change, and an
-    # image already on disk is exactly the one needed.
+    say "Starting the panel"
     docker compose $FILES up -d --pull missing ||
-        die "the panel did not start. If the images could not be downloaded, run the same command with --build: the panel is then built here from source"
+        die "the panel did not start, the reason is above. Its logs: docker compose logs --tail=50 in $DIR"
 fi
 
 say "Waiting for the panel to answer"
@@ -517,8 +679,18 @@ while [ $i -lt 90 ]; do
     i=$((i + 1))
     sleep 2
 done
+# The panel has to answer with the version just installed. An overlay that
+# replaces an image leaves the old panel running next to the new code.
+RUNNING=""
+if [ "$ready" = "1" ]; then
+    RUNNING=$(docker compose $FILES exec -T backend python -c \
+        "import json, urllib.request; print(json.load(urllib.request.urlopen('http://localhost:8000/api/health', timeout=3)).get('version', ''))" \
+        </dev/null 2>/dev/null || true)
+fi
+WRONG=0
+if [ "$BUILD" = "0" ] && [ -n "$RUNNING" ] && [ "$RUNNING" != "${TAG#v}" ]; then WRONG=1; fi
 
-# -- 8. Maintenance ----------------------------------------------------------
+# -- 10. Maintenance ---------------------------------------------------------
 # Backups and the watchdog are installed right away, not "later": later never
 # comes, and a panel holding other people's secrets without backups is worse
 # than no panel at all. The schedules run the scripts straight from the
@@ -597,7 +769,9 @@ if [ "$V6_GATEWAY" = "1" ] && ip -6 addr show scope global 2>/dev/null | grep -q
 fi
 printf '\033[32m════════════════════════════════════════════════════════\033[0m\n\n'
 if [ "$SHOW_NEXT" = "0" ]; then
-    printf 'The panel is updated: data, keys and settings are as they were.\n'
+    [ "$ready" = "1" ] || die "the update is not finished: the panel does not answer. See docker compose logs --tail=50 backend in $DIR"
+    [ "$WRONG" = "0" ] || die "the panel answers as version $RUNNING, not ${TAG#v}: something replaces its images. Compare docker compose config --images in $DIR"
+    printf 'The panel is updated%s: data, keys and settings are as they were.\n' "${RUNNING:+, version $RUNNING}"
     printf 'If the vault opens with shares or a key of your own, open it in "Vault":\n'
     printf 'after a restart the panel waits sealed.\n\n'
     return 0

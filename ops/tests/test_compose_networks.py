@@ -113,8 +113,9 @@ class ComposeNetworkTest(unittest.TestCase):
                     "openssl": "echo synthetic-fixture-value",
                     "git": '''case "$1" in
     clone) mkdir -p "$4/.git"; cp "$ENV_EXAMPLE" "$4/.env.example";;
-    show) cat "$CHECKER";;
+    show) case "$2" in *check_compose_networks.py) cat "$CHECKER";; *) echo '    image: fixture:1';; esac;;
     tag) echo v1.0.3;;
+    describe|symbolic-ref) exit 0;;
     checkout) rm -f ops/check_compose_networks.py;;
     *) exit 99;;
 esac''',
@@ -123,6 +124,7 @@ esac''',
     'network inspect caddy') exit 0;;
     'ps --format '*) echo caddy-docker-proxy;;
     'compose version') exit 0;;
+    'image inspect fixture:1') exit 0;;
     'compose config --format json') cat "$RENDER";;
     *' up '*) touch "$START_MARKER"; exit 99;;
     *) exit 99;;
