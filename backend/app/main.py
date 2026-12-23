@@ -224,7 +224,7 @@ def create_app() -> FastAPI:
     async def _number_too_big(_request: Request, _exc: OverflowError) -> JSONResponse:
         return JSONResponse(status_code=404, content={"detail": NO_SUCH_NUMBER})
 
-    # Половина суррогатной пары (JSON "\\ud800"): в UTF-8 такой строки нет, и ни
+    # Половина суррогатной пары (JSON "\ud800"): в UTF-8 такой строки нет, и ни
     # база, ни шифрование ее не примут. Это ошибка запроса, а не сбой панели.
     @app.exception_handler(UnicodeEncodeError)
     async def _bad_unicode(_request: Request, _exc: UnicodeEncodeError) -> JSONResponse:

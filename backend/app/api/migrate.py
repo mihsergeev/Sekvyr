@@ -210,7 +210,7 @@ def _clean(text: str) -> str:
 
 async def _fetch(body: SourceIn) -> importers.Fetched:
     fetched = await _fetch_raw(body)
-    # Половина суррогатной пары (JSON "\\ud800") в UTF-8 не кодируется: ни
+    # Половина суррогатной пары (JSON "\ud800") в UTF-8 не кодируется: ни
     # зашифровать, ни записать такую строку нельзя. Один такой ключ не повод
     # ронять весь перенос, он идет в пропущенные.
     for item in fetched.items:
