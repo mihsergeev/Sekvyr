@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -46,7 +47,28 @@ type S3Storage struct {
 	client S3API
 	config S3Config
 	Now    func() time.Time
+	mu     sync.Mutex
+	cache  map[string]map[versionRef]cachedSlot
 }
+
+// A stored version is immutable while its COMPLIANCE lock lasts, so its bytes are
+// read again only for a new inventory entry, a changed ETag or size, a lock that
+// ends soon, or after slotMaxAge. The inventory itself is always read online.
+type cachedSlot struct {
+	slot  StoredSlot
+	until time.Time
+	read  time.Time
+}
+
+const (
+	slotMaxAge       = 10 * time.Minute
+	slotMinRetention = time.Hour
+	maxCachedBytes   = 64 << 20
+	slotReaders      = 8
+	// MinNewRetainSeconds applies to a new journal only. An existing one keeps
+	// its configured value and continues to start.
+	MinNewRetainSeconds = 86400
+)
 
 func (*S3Storage) String() string   { return "trial S3 journal storage [redacted]" }
 func (*S3Storage) GoString() string { return "trial S3 journal storage [redacted]" }
@@ -137,6 +159,8 @@ func storageFailure(err error) error {
 type versionRef struct {
 	sequence     uint64
 	key, version string
+	etag         string
+	size         int64
 }
 
 func (s *S3Storage) inventory(ctx context.Context, log string) ([]versionRef, error) {
@@ -166,7 +190,7 @@ func (s *S3Storage) inventory(ctx context.Context, log string) ([]versionRef, er
 				return nil, Failure("StorageVersionConflict")
 			}
 			seen[key] = true
-			refs = append(refs, versionRef{seq, key, aws.ToString(v.VersionId)})
+			refs = append(refs, versionRef{seq, key, aws.ToString(v.VersionId), aws.ToString(v.ETag), aws.ToInt64(v.Size)})
 			if len(refs) > MaxRecords {
 				return nil, Failure("JournalCapacity")
 			}
@@ -206,6 +230,90 @@ func (s *S3Storage) readVersion(ctx context.Context, ref versionRef) (StoredSlot
 	}
 	return StoredSlot{Raw: raw, Receipt: RetentionReceipt{VersionID: ref.version, Mode: "COMPLIANCE", RetainUntil: out.ObjectLockRetainUntilDate.UTC().Format(time.RFC3339Nano)}}, nil
 }
+
+// Forget drops cached bytes of a journal that failed verification.
+func (s *S3Storage) Forget(log string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.cache, log)
+}
+
+func (s *S3Storage) readVersions(ctx context.Context, log string, refs []versionRef) ([]StoredSlot, error) {
+	now := s.now()
+	s.mu.Lock()
+	known := s.cache[log]
+	s.mu.Unlock()
+	entries := make([]cachedSlot, len(refs))
+	var missing []int
+	total := 0
+	for n, ref := range refs {
+		entry, ok := known[ref]
+		if !ok || !entry.until.After(now.Add(slotMinRetention)) || now.Sub(entry.read) >= slotMaxAge {
+			missing = append(missing, n)
+			continue
+		}
+		entries[n] = entry
+		total += len(entry.slot.Raw)
+	}
+	// Later slots are read in parallel; the first failure stops the rest.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	var failure error
+	next := 0
+	for range min(slotReaders, len(missing)) {
+		wg.Go(func() {
+			for {
+				mu.Lock()
+				if failure != nil || next == len(missing) {
+					mu.Unlock()
+					return
+				}
+				n := missing[next]
+				next++
+				mu.Unlock()
+				slot, err := s.readVersion(ctx, refs[n])
+				mu.Lock()
+				if err == nil && len(slot.Raw) > MaxReplayBytes-total {
+					err = Failure("JournalCapacity")
+				}
+				if err != nil {
+					if failure == nil {
+						failure = err
+						cancel()
+					}
+					mu.Unlock()
+					return
+				}
+				total += len(slot.Raw)
+				until, _ := time.Parse(time.RFC3339Nano, slot.Receipt.RetainUntil)
+				entries[n] = cachedSlot{slot: slot, until: until, read: now}
+				mu.Unlock()
+			}
+		})
+	}
+	wg.Wait()
+	if failure != nil {
+		return nil, failure
+	}
+	slots := make([]StoredSlot, len(refs))
+	fresh := make(map[versionRef]cachedSlot, len(refs))
+	kept := 0
+	for n, entry := range entries {
+		slots[n] = entry.slot
+		if kept += len(entry.slot.Raw); refs[n].etag != "" && kept <= maxCachedBytes {
+			fresh[refs[n]] = entry
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cache == nil {
+		s.cache = map[string]map[versionRef]cachedSlot{}
+	}
+	s.cache[log] = fresh
+	return slots, nil
+}
 func (s *S3Storage) ReadAll(ctx context.Context, log string) ([]StoredSlot, error) {
 	// An online full inventory is bracketed by another full inventory. Only an
 	// unchanged immutable prefix is returned, never a restored mutable head.
@@ -214,18 +322,9 @@ func (s *S3Storage) ReadAll(ctx context.Context, log string) ([]StoredSlot, erro
 		if err != nil {
 			return nil, err
 		}
-		slots := make([]StoredSlot, 0, len(refs))
-		total := 0
-		for _, ref := range refs {
-			slot, err := s.readVersion(ctx, ref)
-			if err != nil {
-				return nil, err
-			}
-			if len(slot.Raw) > MaxReplayBytes-total {
-				return nil, Failure("JournalCapacity")
-			}
-			total += len(slot.Raw)
-			slots = append(slots, slot)
+		slots, err := s.readVersions(ctx, log, refs)
+		if err != nil {
+			return nil, err
 		}
 		after, err := s.inventory(ctx, log)
 		if err != nil {
@@ -244,6 +343,9 @@ func (s *S3Storage) PutIfAbsent(ctx context.Context, log string, sequence uint64
 	record, err := DecodeRecord(raw)
 	if err != nil || record.LogID != log || record.JournalSequence != fmtCounter(sequence) {
 		return RetentionReceipt{}, Failure("RecordInvalid")
+	}
+	if sequence == 0 && s.config.RetainSeconds < MinNewRetainSeconds {
+		return RetentionReceipt{}, Failure("RetentionTooShort")
 	}
 	sum := sha256.Sum256(raw)
 	until := s.now().UTC().Add(time.Duration(s.config.RetainSeconds) * time.Second)
@@ -265,7 +367,7 @@ func (s *S3Storage) PutIfAbsent(ctx context.Context, log string, sequence uint64
 	if version == "" {
 		return RetentionReceipt{}, Failure("StorageResponseInvalid")
 	}
-	slot, err := s.readVersion(ctx, versionRef{sequence, s.key(log, sequence), version})
+	slot, err := s.readVersion(ctx, versionRef{sequence: sequence, key: s.key(log, sequence), version: version})
 	if err != nil {
 		return RetentionReceipt{}, err
 	}

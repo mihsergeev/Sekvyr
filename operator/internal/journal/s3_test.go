@@ -53,7 +53,7 @@ func TestS3AdapterForcesConditionalComplianceAndVersionReceipt(t *testing.T) {
 	f := setupJournal(t)
 	until := time.Now().Add(time.Hour)
 	sdk := &testS3{version: "public-version", mode: s3types.ObjectLockModeCompliance, retain: &until}
-	storage := &S3Storage{client: sdk, config: S3Config{Bucket: "trial", Prefix: "journal/", RetainSeconds: 3600}}
+	storage := &S3Storage{client: sdk, config: S3Config{Bucket: "trial", Prefix: "journal/", RetainSeconds: 86400}}
 	raw, _ := EncodeRecord(f.genesis)
 	receipt, err := storage.PutIfAbsent(context.Background(), f.state.Scope.LogID, 0, raw)
 	if err != nil {
@@ -68,7 +68,7 @@ func TestS3AdapterResolvesExactPersistedSlotAfterResponseLoss(t *testing.T) {
 	f := setupJournal(t)
 	until := time.Now().Add(time.Hour)
 	sdk := &testS3{version: "public-version", mode: s3types.ObjectLockModeCompliance, retain: &until, loseAck: true}
-	storage := &S3Storage{client: sdk, config: S3Config{Bucket: "trial", Prefix: "journal/", RetainSeconds: 3600}}
+	storage := &S3Storage{client: sdk, config: S3Config{Bucket: "trial", Prefix: "journal/", RetainSeconds: 86400}}
 	raw, _ := EncodeRecord(f.genesis)
 	receipt, err := storage.PutIfAbsent(context.Background(), f.state.Scope.LogID, 0, raw)
 	if err != nil || receipt.VersionID != "public-version" || sdk.putCalls != 1 {
@@ -82,7 +82,7 @@ func TestS3AdapterRejectsVersionAmbiguityMarkersAndExpiredRetention(t *testing.T
 			until := time.Now().Add(time.Hour)
 			raw, _ := EncodeRecord(f.genesis)
 			sdk := &testS3{version: "public-version", raw: raw, mode: s3types.ObjectLockModeCompliance, retain: &until}
-			storage := &S3Storage{client: sdk, config: S3Config{Bucket: "trial", Prefix: "journal/", RetainSeconds: 3600}}
+			storage := &S3Storage{client: sdk, config: S3Config{Bucket: "trial", Prefix: "journal/", RetainSeconds: 86400}}
 			sdk.versions = []s3types.ObjectVersion{{Key: aws.String(storage.key(f.state.Scope.LogID, 0)), VersionId: aws.String("public-version")}}
 			switch kind {
 			case "duplicate-version":

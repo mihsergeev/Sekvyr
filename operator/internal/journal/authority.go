@@ -8,39 +8,38 @@ import (
 // mutate its input, perform network I/O, or turn a candidate into a commit.
 func Apply(previous CurrentState, r Record) (CurrentState, error) {
 	state := cloneState(previous)
+	if err := applyTo(&state, r); err != nil {
+		return CurrentState{}, err
+	}
+	return state, nil
+}
+
+// applyTo changes state in place. The caller owns it and discards it on error.
+func applyTo(state *CurrentState, r Record) error {
 	switch r.Kind {
 	case "snapshot":
 		if r.Envelope == nil || r.Genesis != nil || r.Transition != nil || r.FenceGrant != nil || r.FenceActivation != nil {
-			return CurrentState{}, Failure("RecordInvalid")
+			return Failure("RecordInvalid")
 		}
-		if err := applySnapshot(&state, *r.Envelope, ""); err != nil {
-			return CurrentState{}, err
-		}
+		return applySnapshot(state, *r.Envelope, "")
 	case "transition":
 		if r.Transition == nil || r.Genesis != nil || r.Envelope != nil || r.FenceGrant != nil || r.FenceActivation != nil {
-			return CurrentState{}, Failure("RecordInvalid")
+			return Failure("RecordInvalid")
 		}
-		if err := applyTransition(&state, *r.Transition); err != nil {
-			return CurrentState{}, err
-		}
+		return applyTransition(state, *r.Transition)
 	case "fence-grant":
 		if r.FenceGrant == nil || r.Genesis != nil || r.Envelope != nil || r.Transition != nil || r.FenceActivation != nil {
-			return CurrentState{}, Failure("RecordInvalid")
+			return Failure("RecordInvalid")
 		}
-		if err := applyGrant(&state, *r.FenceGrant); err != nil {
-			return CurrentState{}, err
-		}
+		return applyGrant(state, *r.FenceGrant)
 	case "fence-activation":
 		if r.FenceActivation == nil || r.Genesis != nil || r.Envelope != nil || r.Transition != nil || r.FenceGrant != nil {
-			return CurrentState{}, Failure("RecordInvalid")
+			return Failure("RecordInvalid")
 		}
-		if err := applyActivation(&state, *r.FenceActivation); err != nil {
-			return CurrentState{}, err
-		}
+		return applyActivation(state, *r.FenceActivation)
 	default:
-		return CurrentState{}, Failure("RecordInvalid")
+		return Failure("RecordInvalid")
 	}
-	return state, nil
 }
 func applySnapshot(s *CurrentState, envelope e2e2.Envelope, action string) error {
 	raw, err := canonical(envelope, e2e2.MaxEnvelopeBytes)

@@ -16,6 +16,7 @@ func New(storage Storage, registrations []Registration, now func() time.Time) (*
 		return nil, Failure("ConfigInvalid")
 	}
 	l := &Ledger{Storage: storage, Registrations: map[string]Registration{}, Now: now}
+	l.UseCache(&Cache{})
 	for _, r := range registrations {
 		pub, err := e2e2.DecodeBase64(r.AdminPublicKey, 32)
 		if !validUUID(r.LogID) || !validHash(r.GenesisHash, false) || err != nil || !e2e2.ValidEd25519PublicKey(pub) || !validCursor(r.MinimumCursor) {
@@ -56,6 +57,7 @@ func (l *Ledger) slots(ctx context.Context, log string) ([]StoredSlot, error) {
 		return nil, Failure("JournalMissingOrCapacity")
 	}
 	total := 0
+	var earliest time.Time
 	for _, slot := range slots {
 		if len(slot.Raw) < 1 || len(slot.Raw) > MaxRecordBytes || len(slot.Raw) > MaxReplayBytes-total {
 			return nil, Failure("JournalCapacity")
@@ -65,6 +67,12 @@ func (l *Ledger) slots(ctx context.Context, log string) ([]StoredSlot, error) {
 		if slot.Receipt.VersionID == "" || len(slot.Receipt.VersionID) > 1024 || slot.Receipt.Mode != "COMPLIANCE" || err != nil || !until.After(l.now()) {
 			return nil, Failure("RetentionInvalid")
 		}
+		if earliest.IsZero() || until.Before(earliest) {
+			earliest = until
+		}
+	}
+	if l.cache != nil {
+		l.cache.keepRetention(log, earliest)
 	}
 	return slots, nil
 }
@@ -85,7 +93,7 @@ func (l *Ledger) readVerified(ctx context.Context, log string, minimum Cursor) (
 	if err != nil {
 		return CurrentState{}, nil, err
 	}
-	state, err := Replay(reg, slots)
+	state, err := l.replay(log, reg, slots)
 	if err != nil {
 		return CurrentState{}, nil, err
 	}
@@ -110,8 +118,14 @@ func (l *Ledger) readVerified(ctx context.Context, log string, minimum Cursor) (
 	return state, slots, nil
 }
 func Replay(reg Registration, slots []StoredSlot) (CurrentState, error) {
-	var state CurrentState
-	for index, slot := range slots {
+	return resume(reg, CurrentState{}, slots, 0)
+}
+
+// resume applies slots[from:] to a state that is verified for slots[:from]. It
+// owns the state it is given.
+func resume(reg Registration, state CurrentState, slots []StoredSlot, from int) (CurrentState, error) {
+	for index := from; index < len(slots); index++ {
+		slot := slots[index]
 		r, err := DecodeRecord(slot.Raw)
 		if err != nil {
 			return CurrentState{}, err
@@ -144,8 +158,7 @@ func Replay(reg Registration, slots []StoredSlot) (CurrentState, error) {
 			if r.PreviousRecordHash != state.Cursor.RecordHash {
 				return CurrentState{}, Failure("JournalFork")
 			}
-			state, err = Apply(state, r)
-			if err != nil {
+			if err = applyTo(&state, r); err != nil {
 				return CurrentState{}, err
 			}
 		}

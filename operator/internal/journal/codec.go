@@ -332,10 +332,4 @@ func nextCounter(raw string) (string, error) {
 	return fmtCounter(n + 1), nil
 }
 func fmtCounter(value uint64) string { return strconv.FormatUint(value, 10) }
-func cloneState(s CurrentState) CurrentState {
-	raw, _ := json.Marshal(s)
-	var out CurrentState
-	_ = json.Unmarshal(raw, &out)
-	return out
-}
-func same(a, b any) bool { return reflect.DeepEqual(a, b) }
+func same(a, b any) bool             { return reflect.DeepEqual(a, b) }

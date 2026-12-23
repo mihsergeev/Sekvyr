@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
@@ -13,6 +14,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mihsergeev/Sekvyr/operator/internal/e2e2"
@@ -33,7 +35,11 @@ type GatewayConfig struct {
 type Gateway struct {
 	Ledger  *Ledger
 	Clients map[string]GatewayClient
-	slots   chan struct{}
+	// Warn receives a retention warning at most once an hour for each log.
+	Warn   func(string)
+	slots  chan struct{}
+	mu     sync.Mutex
+	warned map[string]time.Time
 }
 type streamMeta struct {
 	Format         string `json:"format"`
@@ -99,7 +105,7 @@ func writeError(w http.ResponseWriter, err error) {
 		code = 403
 	case "LogUnknown", "SlotMissing", "RecordUnknown":
 		code = 404
-	case "RequestInvalid", "RecordInvalid", "TransitionInvalid", "GrantInvalid", "ActivationInvalid", "GenesisInvalid", "GenesisMismatch", "AuthorityEpochInvalid", "EnrollmentInvalid", "EnvelopeInvalid", "ActivationSnapshotRequired", "AuthorityTransitionRequired":
+	case "RequestInvalid", "RecordInvalid", "RetentionTooShort", "TransitionInvalid", "GrantInvalid", "ActivationInvalid", "GenesisInvalid", "GenesisMismatch", "AuthorityEpochInvalid", "EnrollmentInvalid", "EnvelopeInvalid", "ActivationSnapshotRequired", "AuthorityTransitionRequired":
 		code = 400
 	case "JournalBusy":
 		code = 429
@@ -185,6 +191,26 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(receipt)
 }
+
+// warnRetention reports a journal that will stop soon. Every record must stay
+// locked, so the earliest retention end is the last moment the journal works.
+func (g *Gateway) warnRetention(log string) {
+	until := g.Ledger.cache.RetainedUntil(log)
+	now := g.Ledger.now()
+	if g.Warn == nil || until.IsZero() || until.After(now.Add(RetentionWarning)) {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if last, ok := g.warned[log]; ok && now.Sub(last) < time.Hour {
+		return
+	}
+	if g.warned == nil {
+		g.warned = map[string]time.Time{}
+	}
+	g.warned[log] = now
+	g.Warn("journal gateway: RetentionExpiring log=" + log + " until=" + until.UTC().Format(time.RFC3339))
+}
 func (g *Gateway) stream(ctx context.Context, w http.ResponseWriter, r *http.Request, log string) {
 	nonce := r.Header.Get("X-Sekvyr-Journal-Nonce")
 	if _, err := e2e2.DecodeBase64(nonce, 32); err != nil {
@@ -196,6 +222,7 @@ func (g *Gateway) stream(ctx context.Context, w http.ResponseWriter, r *http.Req
 		writeError(w, err)
 		return
 	}
+	g.warnRetention(log)
 	w.Header().Set("Content-Type", "application/x-ndjson")
 	encoder := json.NewEncoder(w)
 	meta := streamMeta{Format: "sekvyr-journal-stream-begin-v1", Nonce: nonce, Count: len(slots), LastRecordHash: state.Cursor.RecordHash}
@@ -216,6 +243,7 @@ func (g *Gateway) stream(ctx context.Context, w http.ResponseWriter, r *http.Req
 type APIStorageClient struct {
 	origin string
 	http   *http.Client
+	cache  *Cache
 }
 
 func (*APIStorageClient) String() string   { return "journal gateway client [redacted]" }
@@ -232,7 +260,7 @@ func NewAPIStorageClient(origin string, ca []byte, cert tls.Certificate) (*APISt
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
 	transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: pool, Certificates: []tls.Certificate{cert}}
-	return &APIStorageClient{origin: canonical, http: &http.Client{Transport: transport, Timeout: 65 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+	return &APIStorageClient{origin: canonical, cache: &Cache{}, http: &http.Client{Transport: transport, Timeout: 65 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
 func (c *APIStorageClient) Close() {
 	if c != nil && c.http != nil {
@@ -289,10 +317,22 @@ func (c *APIStorageClient) ReadAll(ctx context.Context, log string) ([]StoredSlo
 	slots := make([]StoredSlot, 0, begin.Count)
 	total := 0
 	last := ZeroHash
+	known := c.cache.verifiedLines(log)
+	verified := make([]verifiedLine, 0, begin.Count)
 	for n := 0; n < begin.Count; n++ {
 		raw, err = line(MaxRecordBytes + 4096)
 		if err != nil {
 			return nil, err
+		}
+		// Strict decoding depends only on the line. The ledger still checks each
+		// receipt against the clock and the records against the verified prefix.
+		sum := sha256.Sum256(raw)
+		if n < len(known) && known[n].line == sum && len(known[n].slot.Raw) <= MaxReplayBytes-total {
+			total += len(known[n].slot.Raw)
+			last = known[n].hash
+			slots = append(slots, known[n].slot)
+			verified = append(verified, known[n])
+			continue
 		}
 		var wire streamSlot
 		if DecodeStrict(raw, &wire, MaxRecordBytes+4096) != nil || wire.Sequence != strconv.Itoa(n) || len(wire.Record) < 1 || len(wire.Record) > MaxRecordBytes || len(wire.Record) > MaxReplayBytes-total {
@@ -308,6 +348,7 @@ func (c *APIStorageClient) ReadAll(ctx context.Context, log string) ([]StoredSlo
 		}
 		total += len(wire.Record)
 		slots = append(slots, StoredSlot{Raw: append([]byte(nil), wire.Record...), Receipt: wire.Receipt})
+		verified = append(verified, verifiedLine{line: sum, hash: last, slot: slots[n]})
 	}
 	raw, err = line(2048)
 	if err != nil {
@@ -320,6 +361,7 @@ func (c *APIStorageClient) ReadAll(ctx context.Context, log string) ([]StoredSlo
 	if extra, err := reader.ReadByte(); err != io.EOF || extra != 0 {
 		return nil, Failure("StorageStreamInvalid")
 	}
+	c.cache.keepLines(log, verified)
 	return slots, nil
 }
 func gatewayStatus(code int) error {

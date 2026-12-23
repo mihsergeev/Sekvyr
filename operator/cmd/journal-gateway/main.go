@@ -66,6 +66,7 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
+	gateway.Warn = func(message string) { fmt.Fprintln(os.Stderr, message) }
 	server := &http.Server{Addr: *listen, Handler: gateway, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 60 * time.Second, WriteTimeout: 120 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10, TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12, ClientCAs: pool, ClientAuth: tls.RequireAndVerifyClientCert}, ErrorLog: log.New(io.Discard, "", 0)}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()

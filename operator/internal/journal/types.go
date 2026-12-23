@@ -227,6 +227,7 @@ type Ledger struct {
 	Storage       Storage
 	Registrations map[string]Registration
 	Now           func() time.Time
+	cache         *Cache
 }
 
 func (Ledger) String() string   { return "canonical journal [redacted]" }
