@@ -75,7 +75,7 @@ already run External Secrets Operator, that path works too.
 panel `1.0.3` and earlier do not provide it. See
 [installation](operator/docs/install.en.html) and
 [operations](operator/docs/operations.en.html). The Kubernetes agent image
-is `1.0.7`.
+is `1.0.8`.
 
 **Operations.** Encrypted backups with a freshness check, one-command restore,
 emergency access to values without the panel, Telegram and webhook alerts, a
