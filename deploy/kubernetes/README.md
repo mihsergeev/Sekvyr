@@ -57,6 +57,13 @@ cannot signal a process of another user. It works with
 and the application, and `--on-change "pkill -HUP -x app"` for the sidecar.
 Otherwise restart the pods.
 
+The file is written for Docker Compose and systemd, which read it exactly. Other
+`.env` readers disagree about quotes, `$` and line breaks: Node (`--env-file`),
+python-dotenv and phpdotenv change some values or refuse the file, for example
+`P@ss$w0rd'x`. If the application parses the file itself, check it with such
+values, or put the agent binary into its image and start it with
+`sekvyr run -- <command>`, which passes the values in the environment unchanged.
+
 Legacy E2E1 projects with browser-side encryption need a node key shared by all
 replicas:
 the example shows how to create it once as a Secret and point

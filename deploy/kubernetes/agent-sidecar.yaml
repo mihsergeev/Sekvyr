@@ -106,6 +106,8 @@ spec:
           image: registry.example.com/billing/app:1.4.2
           # The application reads the ready file: the secrets do not pass through
           # the Deployment env and are not visible in `kubectl describe`.
+          # Check that its .env parser reads quotes, $ and line breaks the way
+          # Docker Compose does: see README.md.
           args: ["--env-file", "/secrets/.env"]
           volumeMounts:
             - { name: secrets, mountPath: /secrets, readOnly: true }
