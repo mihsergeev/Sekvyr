@@ -114,8 +114,8 @@ What follows from this:
 - if the panel server was taken over, treat the values of the e2e projects whose
   password was typed after that as exposed, and change them;
 - a compromised panel cannot read a value, but it can move sealed values between
-  keys of one project or bring back an old version: the browser ciphertext is
-  not bound to the key name;
+  keys and environments of one project or bring back an old version: the browser
+  ciphertext is not bound to the key name or the environment;
 - it cannot slip its own values to a node either: the agent remembers that the
   project is encrypted in the browser and with which project key (a mark in
   `/var/lib/sekvyr/`, a fingerprint of the key, not the key; where the disk is

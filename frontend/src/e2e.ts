@@ -23,6 +23,8 @@
  * вариантов. Восстанавливать их некому.
  */
 
+import { tr } from './i18n'
+
 const PREFIX = 'e2e1:'
 const NONCE_LEN = 12
 const SALT_LEN = 16
@@ -158,6 +160,11 @@ export function isSealed(value: string): boolean {
 }
 
 export async function sealValue(key: Bytes, value: string): Promise<string> {
+  // Проверочную строку openValue и агент за значение не примут, а непарный
+  // суррогат TextEncoder молча заменил бы на U+FFFD.
+  if (value === VERIFIER_TEXT || /\p{Cs}/u.test(value)) {
+    throw new Error(tr('Такое значение нельзя сохранить в проекте с шифрованием в браузере'))
+  }
   const nonce = random(NONCE_LEN)
   const blob: Bytes = new Uint8Array(
     await crypto.subtle.encrypt(
@@ -180,7 +187,14 @@ export async function openValue(key: Bytes, sealed: string): Promise<string> {
     await aesKey(key),
     packed.slice(NONCE_LEN),
   )
-  return new TextDecoder().decode(plain)
+  // BOM в начале - часть значения: агент отдает его как есть.
+  const value = new TextDecoder('utf-8', { ignoreBOM: true, fatal: true }).decode(plain)
+  // Проверочная строка запечатана тем же ключом, и захваченная панель может
+  // прислать её вместо любого значения.
+  if (value === VERIFIER_TEXT) {
+    throw new Error(tr('Вместо значения пришла проверочная строка проекта'))
+  }
+  return value
 }
 
 /** Ключ проекта, запечатанный на публичный ключ машины. */

@@ -770,6 +770,10 @@ const EN: Record<string, string> = {
   Скопировано: 'Copied',
   'Скопировать ссылку': 'Copy link',
   'Сначала введите пароль проекта': 'Enter the project password first',
+  'Такое значение нельзя сохранить в проекте с шифрованием в браузере':
+    'This value cannot be saved in a project encrypted in the browser',
+  'Вместо значения пришла проверочная строка проекта':
+    'The check string of the project arrived instead of the value',
   Продолжить: 'Continue',
   'Снимает ops/backup.sh по расписанию: дамп шифруется своим паролем, отметка попадает сюда. Корневого ключа в дампе нет и быть не должно — иначе дамп и ключ ездят вместе.':
     'Taken by ops/backup.sh on a schedule: the dump is encrypted with its own password and the mark lands here. The root key is not in the dump and must not be — otherwise the dump and the key travel together.',
