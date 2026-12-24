@@ -8,8 +8,10 @@ import (
 	"io"
 	"net/http"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mihsergeev/Sekvyr/operator/internal/e2e2"
@@ -244,22 +246,110 @@ func readBody(w http.ResponseWriter, r *http.Request, max int) ([]byte, error) {
 const (
 	workSlots   = 8
 	intakeSlots = 32
+	readyMaxAge = time.Second
+	readyLimit  = 30 * time.Second
 )
 
-// Handler bounds the journal replays of the service. A request takes a work slot
-// only when its body is complete. Unfinished bodies are bounded separately, so a
-// slow client cannot hold the slots of admission, readiness or the grant API.
-func Handler(service http.Handler) http.Handler {
-	work, intake := make(chan struct{}, workSlots), make(chan struct{}, intakeSlots)
-	enter := func(w http.ResponseWriter, slots chan struct{}) bool {
+// intake bounds unfinished bodies. A new body replaces the oldest unfinished one:
+// the API server sends its body at once, so clients that hold a body open push out
+// each other and never an admission request.
+type intake struct {
+	mu   sync.Mutex
+	open []*http.ResponseController
+}
+
+func (i *intake) enter(connection *http.ResponseController) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if len(i.open) >= intakeSlots {
+		_ = i.open[0].SetReadDeadline(time.Unix(1, 0))
+		i.open = i.open[1:]
+	}
+	i.open = append(i.open, connection)
+}
+
+// leave returns before the handler does, so no deadline is ever set on a finished
+// request.
+func (i *intake) leave(connection *http.ResponseController) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if n := slices.Index(i.open, connection); n >= 0 {
+		i.open = slices.Delete(i.open, n, n+1)
+	}
+}
+
+// readiness answers every probe from one shared check: a probe needs no
+// credentials, and each check reads the journal.
+type readiness struct {
+	service http.Handler
+	mu      sync.Mutex
+	running chan struct{}
+	at      time.Time
+	status  int
+	body    []byte
+}
+
+type readyWriter struct {
+	header http.Header
+	status int
+	body   bytes.Buffer
+}
+
+func (w *readyWriter) Header() http.Header           { return w.header }
+func (w *readyWriter) WriteHeader(status int)        { w.status = status }
+func (w *readyWriter) Write(raw []byte) (int, error) { return w.body.Write(raw) }
+
+func (p *readiness) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	p.mu.Lock()
+	for p.running != nil || p.status == 0 || time.Since(p.at) > readyMaxAge {
+		if p.running == nil {
+			p.running = make(chan struct{})
+			go p.check(r.Clone(context.WithoutCancel(r.Context())))
+		}
+		running := p.running
+		p.mu.Unlock()
 		select {
-		case slots <- struct{}{}:
-			return true
-		default:
-			httpError(w, http.StatusServiceUnavailable, "FencerBusy")
-			return false
+		case <-running:
+		case <-r.Context().Done():
+			return
+		}
+		p.mu.Lock()
+		if p.running == nil {
+			break
 		}
 	}
+	status, body := p.status, p.body
+	p.mu.Unlock()
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write(body)
+}
+
+func (p *readiness) check(r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), readyLimit)
+	defer cancel()
+	result := &readyWriter{header: http.Header{}, status: http.StatusOK}
+	defer func() {
+		// Outside a server handler a panic would end the process.
+		if recover() != nil {
+			result = &readyWriter{status: http.StatusServiceUnavailable}
+		}
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		p.at, p.status, p.body = time.Now(), result.status, result.body.Bytes()
+		close(p.running)
+		p.running = nil
+	}()
+	p.service.ServeHTTP(result, r.WithContext(ctx))
+}
+
+// Handler bounds the journal replays of the service. A request takes a work slot
+// only when its body is complete. Unfinished bodies and readiness probes are
+// bounded separately, so neither can hold the slots of admission or the grant API.
+func Handler(service http.Handler) http.Handler {
+	work, unfinished := make(chan struct{}, workSlots), &intake{}
+	ready := &readiness{service: service}
 	receive := func(w http.ResponseWriter, r *http.Request) bool {
 		if r.Method != http.MethodPost {
 			return true
@@ -273,25 +363,38 @@ func Handler(service http.Handler) http.Handler {
 			httpError(w, http.StatusUnauthorized, "AuthenticationDenied")
 			return false
 		}
-		if !enter(w, intake) {
-			return false
-		}
-		defer func() { <-intake }()
-		raw, err := readBody(w, r, maximum)
+		connection := http.NewResponseController(w)
+		limited := connection.SetReadDeadline(time.Now().Add(bodyTimeout)) == nil
+		unfinished.enter(connection)
+		raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, int64(maximum)))
+		unfinished.leave(connection)
 		if err != nil {
 			httpError(w, http.StatusBadRequest, "RequestInvalid")
 			return false
+		}
+		if limited {
+			_ = connection.SetReadDeadline(time.Time{})
 		}
 		w.Header().Del("Connection")
 		r.Body = io.NopCloser(bytes.NewReader(raw))
 		return true
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/readyz" && validRequestQuery(r) {
+			ready.ServeHTTP(w, r)
+			return
+		}
 		if r.URL.Path != "/healthz" {
-			if !receive(w, r) || !enter(w, work) {
+			if !receive(w, r) {
 				return
 			}
-			defer func() { <-work }()
+			select {
+			case work <- struct{}{}:
+				defer func() { <-work }()
+			default:
+				httpError(w, http.StatusServiceUnavailable, "FencerBusy")
+				return
+			}
 		}
 		service.ServeHTTP(w, r)
 	})

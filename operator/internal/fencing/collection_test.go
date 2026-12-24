@@ -126,7 +126,7 @@ func TestFencerHandlerBoundsWorkAndUnfinishedBodies(t *testing.T) {
 	defer close(release)
 	for range workSlots {
 		go func() {
-			if response, err := http.Get(server.URL + "/readyz"); err == nil {
+			if response, err := http.Get(server.URL + "/work"); err == nil {
 				_ = response.Body.Close()
 			}
 		}()
@@ -134,7 +134,7 @@ func TestFencerHandlerBoundsWorkAndUnfinishedBodies(t *testing.T) {
 	for range workSlots {
 		<-entered
 	}
-	for path, want := range map[string]int{"/readyz": http.StatusServiceUnavailable, "/healthz": http.StatusOK} {
+	for path, want := range map[string]int{"/work": http.StatusServiceUnavailable, "/healthz": http.StatusOK} {
 		response, err := http.Get(server.URL + path)
 		if err != nil || response.StatusCode != want {
 			t.Fatal(path, err)
