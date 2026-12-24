@@ -14,7 +14,7 @@ from .profiles import reviewed
 import remote_assets_import as legacy
 
 # Filled only after Root reviews the final verification-image export.
-REVIEWED_BACKEND_TEST_IMAGE = "docker.io/library/sekvyr-backend-stage8-tests@sha256:6138a8c9c8f6338dcad3475f849e564d37af12748911dad5872ead293cdd4d4e"
+REVIEWED_BACKEND_TEST_IMAGE = "docker.io/library/sekvyr-backend-stage8-tests@sha256:a360cff5da82c2693032df87a305c5ce625ac0a7d7654c3070587b109d5fe406"
 LEGACY_ROLES = {"postgres", "seaweed", "python", "agent"}
 CLIS = (("checkpoint-recovery", "recovery_sha256"), ("provision", "provision_sha256"))
 
