@@ -616,7 +616,8 @@ def cmd_open(args) -> None:
             fd = os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             # Права у O_CREAT действуют только для нового файла: существующий
             # (например, 0644) сохранил бы свои.
-            os.fchmod(fd, 0o600)
+            if hasattr(os, "fchmod"):  # на Windows этого вызова нет
+                os.fchmod(fd, 0o600)
             with os.fdopen(fd, "wb") as dst:
                 head = unseal(src, dst, password)
     note = head.get("note") or head.get("kind") or ""
@@ -767,6 +768,10 @@ or en.
 
 
 def main() -> None:
+    if not sys.stdout.isatty() and hasattr(sys.stdout, "reconfigure"):
+        # "env ... > .env": в кодировке Windows значения вышли бы не в UTF-8, а
+        # на символе вне ее вывод оборвался бы посреди файла.
+        sys.stdout.reconfigure(encoding="utf-8", newline="\n")
     parser = argparse.ArgumentParser(
         description=t("Аварийный доступ к секретам Sekvyr без панели", "Emergency access to Sekvyr secrets without the panel"),
         formatter_class=argparse.RawDescriptionHelpFormatter,
