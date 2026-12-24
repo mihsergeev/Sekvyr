@@ -709,13 +709,6 @@ async def create_environment(
     # ключ окружения заводится сразу: окружение без ключа - это окружение, в
     # которое нельзя ничего записать, и такое состояние никому не нужно
     generation, _key = await envkeys.create(session, box, env.id)
-    await audit.record(
-        session,
-        actor=user.username,
-        action="environment_created",
-        target=f"{project.slug}/{body.name}",
-        ip=peer_ip(request),
-    )
     # Копия значений: берем то, что окружение-источник реально отдает, включая
     # унаследованное, - новое окружение должно подняться само по себе, а не
     # зависеть от чужого родителя.
@@ -732,6 +725,16 @@ async def create_environment(
             comment=f"копия из {source.name}",
             legacy_names=True,
         )
+    # Журнал - после копии: запись в него занимает его для всей панели до конца
+    # транзакции, и входы с правками ждали бы, пока копируются тысячи значений.
+    await audit.record(
+        session,
+        actor=user.username,
+        action="environment_created",
+        target=f"{project.slug}/{body.name}",
+        ip=peer_ip(request),
+    )
+    if source is not None:
         await audit.record(
             session,
             actor=user.username,

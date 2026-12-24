@@ -390,7 +390,13 @@ async def delete_secret(
     env = await _guard(session, user, env_id, access.DELETE, path)
     await refuse_below_threshold(session, user, env)
     secret = await secrets_store.get_secret(session, env_id, path, name)
-    if secret is None or secret.deleted:
+    # Действующего значения здесь может не быть вовсе: правка унаследованного
+    # ключа ждет или отклонена. Пометка удаления закрыла бы ею значение родителя.
+    if (
+        secret is None
+        or secret.deleted
+        or await secrets_store.current_version(session, secret) is None
+    ):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Такого ключа здесь нет")
     version = await secrets_store.delete_secret(
         session, box, secret, author=user.username
@@ -770,13 +776,15 @@ async def secret_rename(
     # без слеша) прятать в ленте событий было не по чему.
     was = f"{secret.path}:{secret.name}"
     place = (secret.path, secret.name)
+    locked: list[int] = []
     if body.everywhere:
         # Окружения блокируются заранее и по возрастанию номера: так две
         # операции над несколькими окружениями не ждут друг друга по кругу.
         project_id = (await _env(session, env_id)).project_id
-        for neighbour_id in sorted(
+        locked = sorted(
             await session.scalars(select(Environment.id).where(Environment.project_id == project_id))
-        ):
+        )
+        for neighbour_id in locked:
             await secrets_store.lock_env(session, neighbour_id)
         # Блокировка перечитала ключ, и lock_secret внутри rename сравнил бы
         # уже свежее место с самим собой: переезд в закрытую папку, случившийся,
@@ -812,9 +820,11 @@ async def secret_rename(
     renamed_elsewhere: list[str] = []
     if body.everywhere:
         env = await _env(session, env_id)
+        # Только заблокированные выше: журнал уже занят, и ожидание окружения,
+        # созданного тем временем, встречалось с тем, кто пишет в него и ждет журнал.
         neighbours = await session.scalars(
             select(Environment)
-            .where(Environment.project_id == env.project_id, Environment.id != env_id)
+            .where(Environment.id.in_(locked), Environment.id != env_id)
             .order_by(Environment.id)
         )
         for neighbour in neighbours:
@@ -1002,9 +1012,11 @@ async def missing_keys(
     environment = await _guard_any(session, user, env_id, access.LIST)
     list_here = await _checker(session, user, environment, access.LIST)
 
+    # Общего родителя читаем один раз, а не заново для каждого наследника.
+    memo: dict = {}
     here = {
         (secret.path, secret.name)
-        for secret, _level in await secrets_store.effective_list(session, env_id)
+        for secret, _level in await secrets_store.effective_list(session, env_id, memo)
     }
 
     found: dict[tuple[str, str], list[str]] = {}
@@ -1019,7 +1031,7 @@ async def missing_keys(
         # здесь: запрет на папку скрывал бы имена в одном месте и показывал в
         # другом.
         list_there = await _checker(session, user, neighbour, access.LIST)
-        for secret, _level in await secrets_store.effective_list(session, neighbour.id):
+        for secret, _level in await secrets_store.effective_list(session, neighbour.id, memo):
             place = (secret.path, secret.name)
             if place in here or not list_there(secret.path) or not list_here(secret.path):
                 continue
@@ -1316,7 +1328,14 @@ async def idle_secrets(
     first = await session.scalar(select(func.min(AuditLog.ts)))
 
     out: list[IdleRow] = []
-    for secret, level in await secrets_store.effective_list(session, env_id):
+    memo: dict = {}
+    # Откуда берет ключи каждый наследник: считается, когда впервые понадобится.
+    taken: dict[int, dict[tuple[str, str], int]] = {}
+    keys = await secrets_store.effective_list(session, env_id, memo)
+    versions = await secrets_store.current_versions(
+        session, [secret.id for secret, level in keys if level == env_id]
+    )
+    for secret, _level in keys:
         if secret.environment_id != env_id or not can_list(secret.path):
             continue
         # Строка журнала сверяется целиком, а не разбирается по двоеточию: в
@@ -1331,11 +1350,15 @@ async def idle_secrets(
                 break
             if f"{child}:{secret.path}:{secret.name}"[: audit.TARGET_MAX] not in seen:
                 continue
-            found = await secrets_store.resolve(session, child, secret.path, secret.name)
-            read = found is not None and found[1] == env_id
+            if child not in taken:
+                taken[child] = {
+                    (row.path, row.name): level
+                    for row, level in await secrets_store.effective_list(session, child, memo)
+                }
+            read = taken[child].get((secret.path, secret.name)) == env_id
         if read:
             continue
-        version = await secrets_store.current_version(session, secret)
+        version = versions.get(secret.id)
         out.append(
             IdleRow(
                 path=secret.path,
@@ -1390,7 +1413,15 @@ async def same_value(
 
     projects = {p.id: p for p in await session.scalars(select(Project))}
     out: list[SameRow] = []
-    for environment in await session.scalars(select(Environment)):
+    # Запас живет в пределах проекта: наследуют только внутри него, а держать в
+    # памяти значения всей панели незачем.
+    memo: dict = {}
+    seen_project = None
+    for environment in await session.scalars(
+        select(Environment).order_by(Environment.project_id, Environment.id)
+    ):
+        if environment.project_id != seen_project:
+            seen_project, memo = environment.project_id, {}
         project = projects.get(environment.project_id)
         if project is None or project.e2e:
             # Значения шифрует браузер: сервер видит шифротекст и сравнивать его
@@ -1400,7 +1431,7 @@ async def same_value(
         if not any(can_read(p) for p in await secrets_store.env_paths(session, environment.id)):
             continue
         for (other_path, other_name), other_value in (
-            await secrets_store.values_of(session, box, environment.id)
+            await secrets_store.values_of(session, box, environment.id, memo)
         ).items():
             if environment.id == env_id and other_path == path and other_name == name:
                 continue

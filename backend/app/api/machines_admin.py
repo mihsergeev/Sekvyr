@@ -247,10 +247,10 @@ def _ips(raw: str) -> str:
     return fresh
 
 
-async def _environments(session: SessionDep, machine: MachineIdentity) -> list[str]:
+async def _environments(session: SessionDep, policies: list[Policy]) -> list[str]:
     names: list[str] = []
     now = datetime.now(timezone.utc)
-    for policy in await machines.policies_for(session, machine):
+    for policy in policies:
         # Истекшее право - уже не "получает окружение".
         if policy.effect != "allow" or policy.environment_id is None or not access.alive(policy, now):
             continue
@@ -268,12 +268,7 @@ async def _environments(session: SessionDep, machine: MachineIdentity) -> list[s
     return sorted(set(names))
 
 
-async def _apps(session: SessionDep, machine: MachineIdentity) -> list[MachineAppOut]:
-    rows = await session.scalars(
-        select(MachineApp)
-        .where(MachineApp.machine_id == machine.id)
-        .order_by(MachineApp.project_slug, MachineApp.env_name)
-    )
+def _apps(rows: list[MachineApp]) -> list[MachineAppOut]:
     out: list[MachineAppOut] = []
     for row in rows:
         prefix = f"{row.group_slug}/" if row.group_slug else ""
@@ -288,22 +283,43 @@ async def _apps(session: SessionDep, machine: MachineIdentity) -> list[MachineAp
     return out
 
 
-async def _stalled(session: SessionDep, machine: MachineIdentity, people: dict | None) -> bool:
+async def _stalled(
+    session: SessionDep, machine: MachineIdentity, people: dict | None, policies: list[Policy]
+) -> bool:
     now = datetime.now(timezone.utc)
     granted = {
         p.id
-        for p in await machines.policies_for(session, machine)
+        for p in policies
         if p.effect == "allow" and access.alive(p, now)
     }
     working = {
-        p.id for p in await machines.effective_policies(session, machine, people=people)
+        p.id
+        for p in await machines.effective_policies(
+            session, machine, people=people, policies=policies
+        )
     }
     return bool(granted - working)
 
 
 async def _out(
-    session: SessionDep, machine: MachineIdentity, people: dict | None = None
+    session: SessionDep,
+    machine: MachineIdentity,
+    people: dict | None = None,
+    policies: list[Policy] | None = None,
+    apps: list[MachineApp] | None = None,
 ) -> MachineOut:
+    """policies и apps - уже прочитанное: список серверов читает их одной
+    выборкой на всех, а не отдельно для каждого."""
+    if policies is None:
+        policies = await machines.policies_for(session, machine)
+    if apps is None:
+        apps = list(
+            await session.scalars(
+                select(MachineApp)
+                .where(MachineApp.machine_id == machine.id)
+                .order_by(MachineApp.project_slug, MachineApp.env_name)
+            )
+        )
     cluster = (
         await session.get(Cluster, machine.cluster_id) if machine.cluster_id else None
     )
@@ -326,17 +342,32 @@ async def _out(
         os=machine.os,
         local_ip=machine.local_ip,
         created_by=machine.created_by,
-        environments=await _environments(session, machine),
-        apps=await _apps(session, machine),
-        stalled=await _stalled(session, machine, people),
+        environments=await _environments(session, policies),
+        apps=_apps(apps),
+        stalled=await _stalled(session, machine, people, policies),
     )
 
 
 @router.get("", response_model=list[MachineOut])
 async def list_machines(user: MaintainerUser, session: SessionDep) -> list[MachineOut]:
-    rows = await session.scalars(select(MachineIdentity).order_by(MachineIdentity.name))
+    rows = list(await session.scalars(select(MachineIdentity).order_by(MachineIdentity.name)))
+    policies: dict[int, list[Policy]] = {}
+    for policy in await session.scalars(select(Policy).where(Policy.subject_type == "machine")):
+        policies.setdefault(policy.subject_id, []).append(policy)
+    apps: dict[int, list[MachineApp]] = {}
+    for app in await session.scalars(
+        select(MachineApp).order_by(MachineApp.project_slug, MachineApp.env_name)
+    ):
+        apps.setdefault(app.machine_id, []).append(app)
+    # Пока список держит эти строки, session.get ниже берет их из памяти.
+    held = [list(await session.scalars(select(model))) for model in (Environment, Project, Cluster)]
     people: dict = {}
-    return [await _out(session, machine, people) for machine in rows]
+    out = [
+        await _out(session, machine, people, policies.get(machine.id, []), apps.get(machine.id, []))
+        for machine in rows
+    ]
+    del held
+    return out
 
 
 @router.post("/{machine_id}/adopt", response_model=MachineOut)

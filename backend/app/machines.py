@@ -170,6 +170,7 @@ async def effective_policies(
     machine: MachineIdentity,
     *,
     people: People | None = None,
+    policies: list[Policy] | None = None,
 ) -> list[Policy]:
     """Политики машины, которые действуют сейчас.
 
@@ -183,9 +184,12 @@ async def effective_policies(
 
     people - общий на один запрос словарь учеток с их политиками: список
     серверов спрашивает об одних и тех же людях для каждой машины.
+    policies - политики машины, если они уже прочитаны.
     """
+    if policies is None:
+        policies = await policies_for(session, machine)
     return await _effective_policies(
-        session, machine, await policies_for(session, machine),
+        session, machine, policies,
         people if people is not None else {}, datetime.now(timezone.utc),
     )
 
