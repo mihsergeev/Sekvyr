@@ -186,7 +186,7 @@ docker compose up -d
 | `SEKVYR_TRUSTED_PROXY_HOPS` | `2`: caddy и nginx фронтенда |
 | `SEKVYR_CADDY_NETWORK` | `sekvyr-edge` или `caddy`, если ваш caddy состоит только в этой сети |
 | `COMPOSE_FILE` | `compose.yml:compose.ghcr.yml:compose.caddy.yml` |
-| `SEKVYR_IMAGE_TAG` | выпуск, на который переключились, без `v` (его покажет `git describe --tags`) |
+| `SEKVYR_IMAGE_TAG` | выпуск, на который переключились, без `v` (его покажет `git describe --tags --match 'v[0-9]*'`) |
 
 Значение со знаком `$` пишите в одинарных кавычках: docker compose подставляет
 `$ИМЯ` в `.env`, и часть пароля без кавычек молча пропадет.

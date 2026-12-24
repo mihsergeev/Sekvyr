@@ -29,7 +29,7 @@ trap 'rm -f "$SEKVYR_UPDATE_COPY"' EXIT
 pick_lang() {
     L="${SEKVYR_LANG:-}"
     if [ -z "$L" ] && [ -n "${APP:-}" ] && [ -r "${APP:-}/.env" ]; then
-        L="$(grep -m1 '^SEKVYR_LANG=' "$APP/.env" | cut -d= -f2- | tr -d "\"' ")"
+        L="$(grep '^SEKVYR_LANG=' "$APP/.env" | tail -n 1 | cut -d= -f2- | tr -d "\"' \r")"
     fi
     case "$L" in
         ru|en) ;;
@@ -98,8 +98,8 @@ WAS="$(git rev-parse --short HEAD 2>/dev/null || echo '?')"
 # git pull там не работает. Говорим об этом до бэкапа, а не после.
 if ! grep -q '^COMPOSE_FILE=.*compose\.ghcr\.yml' .env 2>/dev/null && [ -z "$REF" ] \
     && ! git symbolic-ref -q HEAD >/dev/null 2>&1; then
-    msg "✗ установка стоит на теге $(git describe --tags 2>/dev/null || echo '?'), а не на ветке: укажите выпуск явно, например ops/update.sh v1.2.0" \
-        "✗ the installation is on tag $(git describe --tags 2>/dev/null || echo '?'), not on a branch: name the release, e.g. ops/update.sh v1.2.0" >&2
+    msg "✗ установка стоит на теге $(git describe --tags --match 'v[0-9]*' 2>/dev/null || echo '?'), а не на ветке: укажите выпуск явно, например ops/update.sh v1.2.0" \
+        "✗ the installation is on tag $(git describe --tags --match 'v[0-9]*' 2>/dev/null || echo '?'), not on a branch: name the release, e.g. ops/update.sh v1.2.0" >&2
     exit 1
 fi
 
@@ -340,17 +340,19 @@ keep_undo() {
 
 # Миграции могли уже пройти: прежний код на новой схеме не поднимется, и
 # откат - это код, метка образов и база вместе. Сначала код и метка, потом
-# restore.sh: он перезапускает бэкенд, и новый перевел бы базу снова.
+# restore.sh: он перезапускает бэкенд, и новый перевел бы базу снова. Прежний
+# бэкенд на новой схеме падает по кругу, и restore.sh прежнего выпуска мог
+# зайти в него посреди перезапуска, поэтому его останавливаем.
 undo_hint() {
     [ "$SAME" != "1" ] || [ "$RETRY" = "1" ] || return 0
     if [ "$GHCR" = "1" ]; then
         msg "  В .env уже новая метка образов: SEKVYR_IMAGE_TAG=$NEW_TAG (была ${FROM_TAG:-latest})." \
             "  .env already has the new image tag: SEKVYR_IMAGE_TAG=$NEW_TAG (it was ${FROM_TAG:-latest})." >&2
-        UNDO_RU="git checkout --detach $FROM, SEKVYR_IMAGE_TAG=${FROM_TAG:-latest} в .env, $DC up -d"
-        UNDO_EN="git checkout --detach $FROM, SEKVYR_IMAGE_TAG=${FROM_TAG:-latest} in .env, $DC up -d"
+        UNDO_RU="git checkout --detach $FROM, SEKVYR_IMAGE_TAG=${FROM_TAG:-latest} в .env, $DC up -d, $DC stop backend"
+        UNDO_EN="git checkout --detach $FROM, SEKVYR_IMAGE_TAG=${FROM_TAG:-latest} in .env, $DC up -d, $DC stop backend"
     else
-        UNDO_RU="git checkout $FROM, $DC up -d --build"
-        UNDO_EN="git checkout $FROM, $DC up -d --build"
+        UNDO_RU="git checkout $FROM, $DC up -d --build, $DC stop backend"
+        UNDO_EN="git checkout $FROM, $DC up -d --build, $DC stop backend"
     fi
     if [ -n "$BACKUP_FILE" ]; then
         msg "  Вернуть прежнее состояние целиком: $UNDO_RU, затем ops/restore.sh $BACKUP_FILE (бэкап, снятый перед обновлением)." \
@@ -361,10 +363,30 @@ undo_hint() {
     fi
 }
 
+# git, остановленный посередине (кончилось место), оставляет часть файлов новой
+# версии. Следующий запуск отказывал уже из-за них, а git stash новые файлы не
+# убирает. Прежний код возвращаем сами: правок в нем нет, проверено выше.
+move_code() {
+    _to="$1"; shift
+    _new="$(git diff --no-renames --name-only --diff-filter=A HEAD "$_to" | while IFS= read -r f; do
+        [ -e "$f" ] || [ -L "$f" ] || printf '%s\n' "$f"
+    done)"
+    "$@" && return 0
+    printf '%s\n' "$_new" | while IFS= read -r f; do [ -z "$f" ] || rm -f -- "$f"; done
+    if git checkout --quiet -f HEAD; then
+        msg "✗ код новой версии не лег в каталог панели, причина выше. Вернул прежний, .env и контейнеры не изменены." \
+            "✗ the code of the new version could not be written to the panel directory, the reason is above. Restored the previous code; .env and containers were not changed." >&2
+    else
+        msg "✗ код новой версии не лег в каталог панели, и прежний вернулся не весь. Контейнеры не изменены. Устраните причину выше и выполните git checkout -f HEAD" \
+            "✗ the code of the new version could not be written to the panel directory, and the previous code is not fully back. Containers were not changed. Fix the reason above and run git checkout -f HEAD" >&2
+    fi
+    exit 1
+}
+
 if [ "$GHCR" = "1" ]; then
     PREVIOUS_COMMIT="$(git rev-parse HEAD)"
     PREVIOUS_BRANCH="$(git symbolic-ref -q --short HEAD || true)"
-    git checkout --quiet --detach "$TARGET"
+    move_code "$TARGET" git checkout --quiet --detach "$TARGET"
     # A release can change a Compose file that was used for the preflight.
     # Keep the old checkout and .env if this would start an unverified pair.
     PROBLEM=""
@@ -394,7 +416,7 @@ if [ "$GHCR" = "1" ]; then
         printf 'SEKVYR_IMAGE_TAG=%s\n' "${REF#v}" >> .env
     fi
 elif [ -n "$REF" ]; then
-    git checkout --quiet "$REF"
+    move_code "$TARGET" git checkout --quiet "$REF"
     # Ветка: подтянуть до origin, иначе "update.sh main" оставлял отставшую
     # локальную main как есть. Без pull: у ветки без upstream он падал уже
     # после бэкапа.
@@ -403,7 +425,7 @@ elif [ -n "$REF" ]; then
         git merge --ff-only --quiet "origin/$REF"
     fi
 else
-    git pull --ff-only --quiet
+    move_code '@{u}' git pull --ff-only --quiet
 fi
 NOW="$(git rev-parse --short HEAD)"
 # Та же версия - это и тот же код, и та же метка образов: на готовых образах
@@ -448,6 +470,12 @@ if ! "$@"; then
         "✗ the new version did not start, the reason is above. Once it is fixed, run the update again." >&2
     undo_hint
     exit 1
+fi
+# Обновление, прерванное на пересоздании, оставляет рядом старый контейнер и
+# новый, еще не запущенный. Compose v5 тогда убирает старый, а новый только
+# оставляет созданным, и панель лежала до следующего запуска.
+if [ -n "$($DC ps -a --status created -q 2>/dev/null </dev/null || true)" ]; then
+    if [ "$GHCR" = "1" ]; then dc_tag "$NEW_TAG" up -d --pull missing; else $DC up -d; fi || true
 fi
 
 msg "→ жду ответа панели" "→ waiting for the panel to answer"

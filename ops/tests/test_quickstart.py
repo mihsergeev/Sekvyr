@@ -36,6 +36,7 @@ class QuickstartSafetyTest(unittest.TestCase):
 
             program(root / "id", "echo 0\n")
             program(root / "ss", "exit 0\n")
+            program(root / "curl", "exit 0\n")
             program(root / "git", 'echo git >> "$TRACE"; exit 42\n')
             program(root / "docker", '''
 case "$*" in
@@ -87,6 +88,7 @@ esac
                         panel.mkdir()
                     program(root / "id", "echo 0\n")
                     program(root / "ss", "exit 0\n")
+                    program(root / "curl", "exit 0\n")
                     program(root / "openssl", "echo synthetic-fixture-value\n")
                     program(root / "docker", '''
 case "$*" in
@@ -194,6 +196,8 @@ if args[0] == "compose":
             for name, ref in re.findall("^  (backend|frontend): {{image: (.*)}}$", Path(f).read_text(), re.M):
                 images[name] = ref
         done(out="services:\\n" + "\\n".join(f"  {{n}}:\\n    image: {{ref}}" for n, ref in images.items()))
+    if "--status created" in line:
+        done(out="0123abcd" if data.get("created", 0) >= sum(" up -d" in l for l in open(os.environ["DOCKER_LOG"])) else "")
     if "psql" in line:
         done(out=data["database"])
     if "'version'" in line:
@@ -242,6 +246,8 @@ class QuickstartReleaseTest(unittest.TestCase):
         program(self.bin / "uname", "echo x86_64\n")
         program(self.bin / "ip", "exit 0\n")
         program(self.bin / "ss", 'cat "$PORTS_FILE"\n')
+        program(self.bin / "sleep", "exit 0\n")
+        program(self.bin / "curl", 'echo "$*" >> "$DOCKER_LOG"; [ -z "$CURL_ERROR" ] || { echo "$CURL_ERROR" >&2; exit 60; }\n')
         docker = self.bin / "docker"
         docker.write_text(DOCKER.format(python=sys.executable))
         docker.chmod(0o755)
@@ -469,6 +475,54 @@ class QuickstartReleaseTest(unittest.TestCase):
         result = self.run_script(installer)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("1.1.0", result.stderr)
+
+    @both_installers
+    def test_panel_without_a_certificate_is_not_called_ready(self, installer):
+        self.installed("1.1.0")
+        self.publish("1.1.0")
+        ready = {"quickstart.sh": "The panel is ready", "quickstart-ru.sh": "Панель готова"}[installer]
+        result = self.run_script(installer)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(ready, result.stdout)
+        result = self.run_script(installer, CURL_ERROR="curl: (35) tlsv1 alert internal error")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn(ready, result.stdout)
+        self.assertIn("tlsv1 alert internal error", result.stdout)
+        self.assertIn("443", result.stdout)
+
+    @both_installers
+    def test_env_with_windows_line_ends_keeps_the_own_overlay(self, installer):
+        self.installed("1.1.0", overlay="services: {}\n")
+        self.publish("1.1.0")
+        env_file = self.panel / ".env"
+        env_file.write_bytes(env_file.read_bytes().replace(b"\n", b"\r\n"))
+        result = self.run_script(installer)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(self.env_value("COMPOSE_FILE").endswith(":site.yml"))
+        self.assertNotIn(b"\r", env_file.read_bytes())
+
+    @both_installers
+    def test_container_left_created_by_an_interrupted_run_is_started(self, installer):
+        self.installed("1.1.0")
+        self.publish("1.1.0")
+        self.run_script(installer)
+        once = self.log.read_text().count(" up -d")
+        self.log.write_text("")
+        self.data["created"] = once
+        result = self.run_script(installer)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.log.read_text().count(" up -d"), once + 1)
+
+    @both_installers
+    def test_directory_that_cron_could_not_run_is_refused(self, installer):
+        for name in ("my panel", "100%", "a;b", "a$b", "it's"):
+            with self.subTest(name=name):
+                self.panel = self.root / name
+                result = self.run_script(installer)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("--dir", result.stderr)
+                self.assertFalse(self.panel.exists())
+        self.assertEqual(self.log.read_text(), "")
 
     @both_installers
     def test_secrets_stay_out_of_every_command_line(self, installer):

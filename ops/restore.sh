@@ -22,7 +22,7 @@ set -eu
 pick_lang() {
     L="${SEKVYR_LANG:-}"
     if [ -z "$L" ] && [ -n "${APP:-}" ] && [ -r "${APP:-}/.env" ]; then
-        L="$(grep -m1 '^SEKVYR_LANG=' "$APP/.env" | cut -d= -f2- | tr -d "\"' ")"
+        L="$(grep '^SEKVYR_LANG=' "$APP/.env" | tail -n 1 | cut -d= -f2- | tr -d "\"' \r")"
     fi
     case "$L" in
         ru|en) ;;
@@ -109,12 +109,14 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/sekvyr-restore.XXXXXXXXXX")"
 # уборки закрыт, а отказ msg ничего не меняет.
 BACKEND_STOPPED=0
 ECHO_OFF=0
+SAFETY=""
 cleanup() {
     _rc=$?
     trap - EXIT
     trap '' HUP INT TERM
     [ "$ECHO_OFF" = "0" ] || stty echo 2>/dev/null || true
     rm -rf "$WORK"
+    [ -z "$SAFETY" ] || rm -f "$SAFETY.part"
     if [ "$BACKEND_STOPPED" = "1" ]; then
         # Прерванная остановка доходит до конца и без нас: start, поданный в
         # это время, видел живой контейнер, а тот следом завершался.
@@ -204,6 +206,8 @@ SAFETY="$APP/backups/before-restore-$(date -u +%Y%m%d-%H%M%S)-${WORK##*.}.sql"
 SEAL=0
 [ -s "$PASS_FILE" ] && { SEAL=1; SAFETY="$SAFETY.sealed"; }
 mkdir -p "$APP/backups"
+# Недописанные дампы запусков, которые убили: сами они не исчезнут.
+find "$APP/backups" -maxdepth 1 -name 'before-restore-*.part' -mmin +1440 -exec rm -f {} + 2>/dev/null || true
 msg "→ снимаю дамп текущей базы: $SAFETY" "→ taking a dump of the current database: $SAFETY"
 # --clean --if-exists, как у ops/backup.sh: без них страховочный дамп не
 # ложится поверх живой базы, и вернуть его этим же скриптом было нельзя.

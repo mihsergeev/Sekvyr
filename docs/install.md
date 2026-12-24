@@ -187,7 +187,7 @@ What to set in `.env`:
 | `SEKVYR_TRUSTED_PROXY_HOPS` | `2`: caddy and the frontend nginx |
 | `SEKVYR_CADDY_NETWORK` | `sekvyr-edge`, or `caddy` if your caddy is only in that network |
 | `COMPOSE_FILE` | `compose.yml:compose.ghcr.yml:compose.caddy.yml` |
-| `SEKVYR_IMAGE_TAG` | the release you checked out, without the `v` (`git describe --tags` shows it) |
+| `SEKVYR_IMAGE_TAG` | the release you checked out, without the `v` (`git describe --tags --match 'v[0-9]*'` shows it) |
 
 A value with a `$` in it goes in single quotes: docker compose substitutes
 `$NAME` in `.env`, and part of an unquoted password would silently disappear.

@@ -388,7 +388,7 @@ how that rule is kept. Who can attack the panel and what stops them is in the
 ## Not there yet
 
 - **Production HA for the operator.** Operator/chart `0.1.4` with
-  `SekvyrSecret` and matching panel `1.2.0` are described in the
+  `SekvyrSecret` and matching panel `1.2.5` are described in the
   [installation guide](../operator/docs/install.en.html). Its HA profile is a
   trial: production WORM storage and independent fault domains are not
   provided. Panel `1.0.3` and earlier have no E2E2 API; the Kubernetes agent

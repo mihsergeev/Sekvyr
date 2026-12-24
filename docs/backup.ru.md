@@ -79,6 +79,10 @@ echo '30 5 * * * backup find /srv/backups/sekvyr -name "sekvyr-*.sql.sealed" -mt
   > /etc/cron.d/sekvyr-offsite-rotate
 ```
 
+Каждой панели нужен свой каталог, и здесь, и на принимающей машине: ротация
+считает все файлы в нем. В имени файла есть имя сервера и случайная часть,
+поэтому копии двух панелей не затирают друг друга.
+
 Держите файлы там дольше, чем здесь: файл, который еще лежит на сервере панели,
 следующий запуск отправит снова.
 
@@ -108,7 +112,7 @@ sudo ssh backup@backup.example.com true                   # один раз пр
 
 ```sh
 cd /opt/sekvyr
-sudo ops/restore.sh backups/sekvyr-20260908-031700.sql.sealed
+sudo ops/restore.sh backups/sekvyr-20260908-031700-server-1-3fa9c1.sql.sealed
 ```
 
 Скрипт спросит имя базы для подтверждения, проверит, что в конце SQL-дампа
@@ -148,9 +152,9 @@ python3 breakglass.py env sekvyr-emergency-2026-09-08.sealed acme/web/prod > .en
 **Из бэкапа базы и корневого ключа** (когда архива нет, а дамп есть):
 
 ```sh
-python3 breakglass.py dump sekvyr-20260908-031700.sql.sealed --list \
+python3 breakglass.py dump sekvyr-20260908-031700-server-1-3fa9c1.sql.sealed --list \
     --share 'SEKVYR-1-...' --share 'SEKVYR-1-...' --share 'SEKVYR-1-...'
-python3 breakglass.py dump sekvyr-20260908-031700.sql.sealed \
+python3 breakglass.py dump sekvyr-20260908-031700-server-1-3fa9c1.sql.sealed \
     --env acme/web/prod --key-file root.key > .env
 ```
 
@@ -161,7 +165,7 @@ python3 breakglass.py dump sekvyr-20260908-031700.sql.sealed \
 **Просто открыть запечатанный файл**:
 
 ```sh
-python3 breakglass.py open sekvyr-20260908-031700.sql.sealed -o dump.sql
+python3 breakglass.py open sekvyr-20260908-031700-server-1-3fa9c1.sql.sealed -o dump.sql
 ```
 
 ## Аварийный архив: когда собирать

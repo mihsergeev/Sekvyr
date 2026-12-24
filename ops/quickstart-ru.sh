@@ -100,6 +100,12 @@ case "$DIR" in
 esac
 DIR="$(printf '%s' "$DIR" | sed 's:/*$::')"
 [ -n "$DIR" ] || DIR=/
+# Путь уходит в расписание cron как есть: с пробелом shell запустил бы его
+# половину, и бэкапы не пошли бы никогда.
+case "$DIR" in
+    *[[:space:]%\"\'\`\$\\\;\&\|\<\>\(\)]*)
+        die "в --dir не должно быть пробелов, кавычек, % и других особых для shell символов: $DIR" ;;
+esac
 cd / || die "не удалось перейти в /"
 
 # -- 1. Порты ----------------------------------------------------------------
@@ -348,12 +354,15 @@ if [ "$BUILD" = "1" ]; then
 else
     COMPOSE_LIST="compose.yml:compose.ghcr.yml:compose.caddy.yml"
 fi
+# .env, сохраненный редактором Windows: CR прилипал к каждому значению, и свой
+# оверлей считался пропавшим файлом.
+if [ -f .env ] && grep -q "$CR\$" .env; then sed -i "s/$CR\$//" .env; fi
 if [ -f .env ] && grep -q '^COMPOSE_FILE=' .env; then
     # Свои оверлеи (install.md советует дописывать их сюда) остаются в конце
     # списка: скрипт заменяет только свои файлы. Кавычки и комментарий в конце
     # строки - не имена файлов; файл, которого уже нет, ломал бы любой вызов
     # docker compose, поэтому он убирается.
-    OLD_LIST=$(grep -m1 '^COMPOSE_FILE=' .env | cut -d= -f2- | sed -e 's/[[:space:]][[:space:]]*#.*$//' | tr -d "\"'")
+    OLD_LIST=$(grep '^COMPOSE_FILE=' .env | tail -n 1 | cut -d= -f2- | sed -e 's/[[:space:]][[:space:]]*#.*$//' | tr -d "\"'")
     for f in $(echo "$OLD_LIST" | tr ':' ' '); do
         case "${f#./}" in
             compose.yml|compose.ghcr.yml|compose.caddy.yml) ;;
@@ -655,6 +664,11 @@ else
     docker compose $FILES up -d --pull missing ||
         die "панель не поднялась, причина выше. Её журнал: docker compose logs --tail=50 в $DIR"
 fi
+# Запуск, прерванный на пересоздании контейнера, оставляет новый созданным, а
+# compose v5 после этого только убирает старый.
+if [ -n "$(docker compose $FILES ps -a --status created -q </dev/null 2>/dev/null || true)" ]; then
+    docker compose $FILES up -d </dev/null || true
+fi
 
 say "Жду ответа панели"
 # Спрашиваем ИЗНУТРИ: снаружи мы приходили бы с адреса самого сервера, которого
@@ -686,6 +700,29 @@ fi
 WRONG=0
 if [ "$BUILD" = "0" ] && [ -n "$RUNNING" ] && [ "$RUNNING" != "${TAG#v}" ]; then WRONG=1; fi
 
+# Сертификат caddy получает уже после запуска, и без него адрес не
+# открывается. Машинный API не закрыт списком адресов, а curl проверяет
+# сертификат так же, как браузер. Сначала спрашиваем сам этот сервер: не всякий
+# хостинг пускает сервер на его же внешний адрес.
+CERT=1
+CERT_ERROR=""
+if [ "$ready" = "1" ] && [ "$WRONG" = "0" ] && command -v curl >/dev/null 2>&1; then
+    CERT=0
+    CHECK="https://$DOMAIN/api/v1/machine/install.sh"
+    say "Жду сертификат для $DOMAIN"
+    i=0
+    while [ $i -lt 20 ]; do
+        if CERT_ERROR=$(curl -q -fsS -o /dev/null --noproxy '*' --max-time 10 \
+                --resolve "$DOMAIN:443:127.0.0.1" "$CHECK" 2>&1 </dev/null) ||
+            curl -q -fsS -o /dev/null --max-time 10 "$CHECK" >/dev/null 2>&1 </dev/null; then
+            CERT=1
+            break
+        fi
+        i=$((i + 1))
+        sleep 3
+    done
+fi
+
 # -- 10. Обслуживание --------------------------------------------------------
 # Бэкапы и сторож ставятся сразу, а не "потом": потом не наступает, а панель с
 # чужими секретами без бэкапов хуже, чем её отсутствие. Расписание запускает
@@ -710,6 +747,11 @@ fi
 if [ "$CRON" = "1" ] && [ ! -d /etc/cron.d ]; then
     say "ВНИМАНИЕ: здесь нет /etc/cron.d, ночные бэкапы и сторож НЕ поставлены в расписание. Запускайте $DIR/ops/backup.sh раз в сутки и $DIR/ops/panel-watchdog.sh раз в 5 минут другим способом"
 fi
+# Сам каталог ни о чем не говорит: в Debian и Ubuntu он есть и без cron.
+if [ "$CRON" = "1" ] && [ -d /etc/cron.d ] && ! command -v cron >/dev/null 2>&1 &&
+    ! command -v crond >/dev/null 2>&1 && ! command -v crontab >/dev/null 2>&1; then
+    say "ВНИМАНИЕ: cron здесь не установлен, ночные бэкапы и сторож работать НЕ будут. Поставьте его (apt install cron), расписания уже лежат в /etc/cron.d"
+fi
 
 # Пароли печатаются один раз: пароль владельца при первой установке, которая
 # дошла до этого экрана, пароль бэкапов тогда, когда его создал этот запуск
@@ -720,7 +762,14 @@ BACKUP_PW=""
 [ "$BACKUP_NEW" = "1" ] && [ -s "$DIR/secret/backup.pass" ] && BACKUP_PW=$(cat "$DIR/secret/backup.pass")
 
 printf '\n\033[32m════════════════════════════════════════════════════════\033[0m\n'
-if [ "$ready" = "1" ]; then
+if [ "$CERT" = "0" ]; then
+    printf '  Панель запущена, но \033[1mhttps://%s\033[0m пока не открывается:\n' "$DOMAIN"
+    printf '  %s\n' "$CERT_ERROR"
+    printf '  Обычно причина в том, что у caddy нет сертификата. Let'"'"'s Encrypt должен\n'
+    printf '  достучаться до этого сервера по портам 80 и 443, а имя - вести сюда:\n'
+    printf '  проверьте DNS и файрвол хостинга. caddy повторяет попытки сам. Что мешает:\n'
+    printf '  docker compose logs --tail=20 в %s\n' "$CADDY_DIR"
+elif [ "$ready" = "1" ]; then
     printf '  Панель готова:  \033[1mhttps://%s\033[0m\n' "$DOMAIN"
 else
     printf '  Контейнеры подняты, но панель пока не отвечает.\n'

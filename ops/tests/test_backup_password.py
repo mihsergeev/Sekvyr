@@ -65,7 +65,7 @@ esac''',
         # backup failed with "Address already in use".
         docker = '''case "$*" in
     'compose ps') exit 0;;
-    'compose ps --status running -q backend') echo 0123abcd;;
+    'compose ps --status running --format {{.Health}} backend') echo healthy;;
     'compose exec -T db pg_dump '*) printf 'fixture dump';;
     'compose exec -T backend python -m app.cli seal '*)
         cat >/dev/null
@@ -79,6 +79,51 @@ esac'''
             result = self.run_backup(root, f"echo {FIXTURE_PASSWORD}", docker)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(len(list((root / "backups").glob("*.sql.sealed"))), 1)
+
+    def test_restarting_backend_is_not_used_for_sealing(self):
+        # Old code on a newer schema restarts in a loop: for a moment it runs,
+        # and the command inside it dies with the container.
+        # Between two starts it has no health state at all.
+        docker = '''case "$*" in
+    'compose ps') exit 0;;
+    'compose ps --status running --format {{.Health}} backend') echo "$HEALTH";;
+    'compose exec -T db pg_dump '*) printf 'fixture dump';;
+    'compose exec -T backend '*) exit 137;;
+    'compose run --rm --no-deps -T --entrypoint python backend -m app.cli seal '*)
+        cat >/dev/null
+        head -c 8192 /dev/zero;;
+    *) exit 99;;
+esac'''
+        for health in ("starting", ""):
+            with self.subTest(health=health), tempfile.TemporaryDirectory() as directory:
+                result = self.run_backup(Path(directory), f"echo {FIXTURE_PASSWORD}", f"HEALTH={health}\n{docker}")
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_two_panels_in_the_same_second_do_not_share_a_file_name(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            copies = root / "copies"
+            copies.mkdir()
+            (root / "date").write_text("#!/bin/sh\necho 20260908-031700\n")
+            (root / "date").chmod(0o755)
+            for name in ("one", "two"):
+                panel = root / name
+                panel.mkdir()
+                shutil.copy(root / "date", panel / "date")
+                result = self.run_backup(panel, f"echo {FIXTURE_PASSWORD}", offsite=str(copies),
+                                         rsync='while [ $# -gt 2 ]; do shift; done; cp "$1" "$2"')
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(len(list(copies.glob("sekvyr-20260908-031700-*.sql.sealed"))), 2)
+
+    @unittest.skipUnless(shutil.which("flock"), "flock required")
+    def test_leftover_of_a_killed_backup_is_removed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "backups").mkdir()
+            (root / "backups/sekvyr-20260908-031700.sql.sealed.part").touch()
+            result = self.run_backup(root, f"echo {FIXTURE_PASSWORD}")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(list((root / "backups").glob("*.part")), [])
 
     def test_missing_offsite_copy_is_not_a_missing_backup(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -104,7 +149,7 @@ esac'''
 esac'''
         with tempfile.TemporaryDirectory() as directory:
             result = self.run_backup(Path(directory), f"echo {FIXTURE_PASSWORD}", docker,
-                                     settings="SEKVYR_DB_USER='panel_user'\nSEKVYR_DB_NAME=\"panel_db\"  # ours\n")
+                                     settings="SEKVYR_DB_USER=\nSEKVYR_DB_USER='panel_user'\nSEKVYR_DB_NAME=\"panel_db\"  # ours\n")
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_interrupted_restore_cleans_up_and_starts_the_backend(self):
@@ -146,6 +191,7 @@ esac
                     self.assertEqual(code, 128 + number, text)
                     self.assertIn("interrupted", text)
                     self.assertEqual(list((root / "tmp").iterdir()), [])
+                    self.assertEqual(list((root / "backups").glob("*.part")), [])
                     calls = (root / "calls").read_text().splitlines()
                     if stage != "safety":
                         # An interrupted stop still finishes in the daemon: start has to come after it.

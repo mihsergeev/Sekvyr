@@ -13,7 +13,7 @@ UPDATE = Path(__file__).resolve().parents[1] / "update.sh"
 
 @unittest.skipUnless(os.name == "posix" and shutil.which("sh"), "POSIX shell required")
 class UpdateImagePinsTest(unittest.TestCase):
-    def run_update(self, backend, frontend, *, config_status=0, pull_status=42, backup_status=0):
+    def run_update(self, backend, frontend, *, config_status=0, pull_status=42, backup_status=0, created=""):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "ops").mkdir()
@@ -39,7 +39,8 @@ case "$*" in
     'compose config --format json') printf '%s\n' '{"services":{}}';;
     'compose config backend frontend') cat compose-rendered.yml; exit "$CONFIG_STATUS";;
     'compose pull backend frontend') touch pull-was-called; exit "$PULL_STATUS";;
-    'compose up -d --pull missing') test "$SEKVYR_IMAGE_TAG" = 1.2.0;;
+    'compose up -d --pull missing') echo up >> ups; test "$SEKVYR_IMAGE_TAG" = 1.2.0;;
+    'compose ps -a --status created -q') [ -z "$CREATED" ] || [ "$(wc -l < ups)" -gt 1 ] || echo 0123abcd;;
     'compose exec -T backend python -c '*) exit 0;;
     *) exit 99;;
 esac
@@ -56,9 +57,10 @@ esac
                 capture_output=True, timeout=10, env={
                     **os.environ, "PATH": f"{root}:{os.environ['PATH']}",
                     "SEKVYR_APP": str(root), "SEKVYR_LANG": "en", "CONFIG_STATUS": str(config_status),
-                    "PULL_STATUS": str(pull_status), "SEKVYR_IMAGE_TAG": "1.1.0",
+                    "PULL_STATUS": str(pull_status), "SEKVYR_IMAGE_TAG": "1.1.0", "CREATED": created,
                 },
             )
+            self.ups = (root / "ups").read_text().count("up") if (root / "ups").exists() else 0
             return result, (root / "pull-was-called").exists()
 
     def test_fixed_digest_and_old_tag_both_stop_the_upgrade(self):
@@ -87,6 +89,13 @@ esac
         result, pulled = self.run_update("backend:1.2.0", "frontend:1.2.0", pull_status=0)
         self.assertTrue(pulled)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_container_left_created_by_an_interrupted_run_is_started(self):
+        for created, ups in (("", 1), ("1", 2)):
+            with self.subTest(created=created):
+                result, _ = self.run_update("backend:1.2.0", "frontend:1.2.0", pull_status=0, created=created)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(self.ups, ups)
 
     def test_missing_offsite_copy_warns_and_a_missing_backup_stops(self):
         result, _ = self.run_update("backend:1.2.0", "frontend:1.2.0", pull_status=0, backup_status=74)
@@ -122,6 +131,7 @@ echo "/backups/fixture-$n.sealed" > "$SEKVYR_BACKUP_RESULT"
             git("tag", "v1.1.0")
             git("commit", "--allow-empty", "-m", "release")
             git("tag", "v1.2.0")
+            git("tag", "sekvyr-agent-v9.0.0")
             git("checkout", "--detach", "v1.1.0")
             (root / ".env").write_text("COMPOSE_FILE=compose.yml:compose.ghcr.yml\nSEKVYR_IMAGE_TAG=1.1.0\n")
             docker = root / "docker"
@@ -133,6 +143,7 @@ case "$*" in
     'compose pull backend frontend') exit 0;;
     'compose up -d --pull missing') echo 'port is already allocated' >&2; exit "$UP_STATUS";;
     'compose exec -T backend python -c '*) exit "$UP_STATUS";;
+    'compose ps -a --status created -q') ;;
     *) exit 99;;
 esac
 ''')
@@ -151,12 +162,70 @@ esac
                     result = update(1)
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn("the new version did not start", result.stderr)
-                    self.assertIn(f"git checkout --detach {before}, SEKVYR_IMAGE_TAG=1.1.0 in .env", result.stderr)
+                    self.assertIn(f"git checkout --detach {before}, SEKVYR_IMAGE_TAG=1.1.0 in .env, "
+                                  "docker compose up -d, docker compose stop backend, then", result.stderr)
                     # The backup from before the migrations, not a later one.
                     self.assertIn("ops/restore.sh /backups/fixture-1.sealed", result.stderr)
             result = update(0)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertFalse((root / ".update-undo").exists())
+
+    @unittest.skipUnless(shutil.which("git"), "Git required")
+    def test_checkout_that_ran_out_of_space_leaves_the_previous_code(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            panel, stubs = root / "panel", root / "bin"
+            (panel / "ops").mkdir(parents=True)
+            stubs.mkdir()
+
+            def git(*args):
+                return subprocess.check_output(["git", *args], cwd=panel, text=True, stderr=subprocess.DEVNULL).strip()
+
+            git("init", "-b", "installed")
+            git("config", "user.email", "test@example.com")
+            git("config", "user.name", "Fixture")
+            shutil.copyfile(UPDATE.with_name("check_compose_networks.py"), panel / "ops/check_compose_networks.py")
+            (panel / "compose.yml").write_text("services: {}\n")
+            (panel / "ops/backup.sh").write_text("#!/bin/sh\nexit 0\n")
+            (panel / "ops/backup.sh").chmod(0o755)
+            (panel / ".gitignore").write_text(".env\n")
+            git("add", "-A")
+            git("commit", "-m", "installed version")
+            git("tag", "v1.1.0")
+            (panel / "compose.yml").write_text("services: {}  # new\n")
+            (panel / "added.txt").write_text("new")
+            git("add", "-A")
+            git("commit", "-m", "release")
+            git("tag", "v1.2.0")
+            git("checkout", "--detach", "v1.1.0")
+            git("remote", "add", "origin", str(panel))
+            env_file = panel / ".env"
+            env_file.write_text("COMPOSE_FILE=compose.yml:compose.ghcr.yml\nSEKVYR_IMAGE_TAG=1.1.0\n")
+            (panel / "own.yml").write_text("mine")
+            (stubs / "git").write_text(f'''#!/bin/sh
+case "$*" in 'checkout --quiet --detach '*)
+    echo new > added.txt; echo cut > compose.yml
+    echo 'fatal: cannot create file: No space left on device' >&2; exit 128;;
+esac
+exec {shutil.which("git")} "$@"
+''')
+            (stubs / "docker").write_text('''#!/bin/sh
+case "$*" in
+    'compose config --format json') echo '{"services":{}}';;
+    'compose config backend frontend') printf 'services:\\n  backend:\\n    image: b:%s\\n  frontend:\\n    image: f:%s\\n' "$SEKVYR_IMAGE_TAG" "$SEKVYR_IMAGE_TAG";;
+    'compose up '*) touch up-was-called;;
+esac
+''')
+            for name in ("git", "docker"):
+                (stubs / name).chmod(0o755)
+            result = subprocess.run(
+                ["sh", str(UPDATE), "v1.2.0"], cwd=panel, text=True, capture_output=True, timeout=20,
+                env={**os.environ, "PATH": f"{stubs}:{os.environ['PATH']}", "SEKVYR_APP": str(panel),
+                     "SEKVYR_LANG": "en"})
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Restored the previous code", result.stderr)
+            self.assertEqual(git("status", "--porcelain"), "?? own.yml")
+            self.assertIn("SEKVYR_IMAGE_TAG=1.1.0", env_file.read_text())
 
     @unittest.skipUnless(shutil.which("git"), "Git required")
     def test_new_checkout_cannot_replace_the_preflighted_images(self):

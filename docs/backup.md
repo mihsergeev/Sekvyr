@@ -81,6 +81,10 @@ echo '30 5 * * * backup find /srv/backups/sekvyr -name "sekvyr-*.sql.sealed" -mt
   > /etc/cron.d/sekvyr-offsite-rotate
 ```
 
+Give every panel a directory of its own, here and on the receiving machine: the
+rotation counts all the files in it. File names carry the server name and a
+random part, so copies of two panels do not overwrite each other.
+
 Keep files there longer than here: a file still kept on the panel server is
 sent again on the next run.
 
@@ -110,7 +114,7 @@ quietly, and it surfaces on the day they are needed.
 
 ```sh
 cd /opt/sekvyr
-sudo ops/restore.sh backups/sekvyr-20260908-031700.sql.sealed
+sudo ops/restore.sh backups/sekvyr-20260908-031700-server-1-3fa9c1.sql.sealed
 ```
 
 The script asks for the database name as confirmation and checks that the SQL
@@ -150,9 +154,9 @@ python3 breakglass.py env sekvyr-emergency-2026-09-08.sealed acme/web/prod > .en
 **From a database backup and the root key** (no archive, but a dump exists):
 
 ```sh
-python3 breakglass.py dump sekvyr-20260908-031700.sql.sealed --list \
+python3 breakglass.py dump sekvyr-20260908-031700-server-1-3fa9c1.sql.sealed --list \
     --share 'SEKVYR-1-...' --share 'SEKVYR-1-...' --share 'SEKVYR-1-...'
-python3 breakglass.py dump sekvyr-20260908-031700.sql.sealed \
+python3 breakglass.py dump sekvyr-20260908-031700-server-1-3fa9c1.sql.sealed \
     --env acme/web/prod --key-file root.key > .env
 ```
 
@@ -163,7 +167,7 @@ server holding every secret at once.
 **Just open a sealed file**:
 
 ```sh
-python3 breakglass.py open sekvyr-20260908-031700.sql.sealed -o dump.sql
+python3 breakglass.py open sekvyr-20260908-031700-server-1-3fa9c1.sql.sealed -o dump.sql
 ```
 
 ## When to build the emergency archive

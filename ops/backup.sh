@@ -36,7 +36,7 @@ umask 077
 pick_lang() {
     L="${SEKVYR_LANG:-}"
     if [ -z "$L" ] && [ -n "${APP:-}" ] && [ -r "${APP:-}/.env" ]; then
-        L="$(grep -m1 '^SEKVYR_LANG=' "$APP/.env" | cut -d= -f2- | tr -d "\"' ")"
+        L="$(grep '^SEKVYR_LANG=' "$APP/.env" | tail -n 1 | cut -d= -f2- | tr -d "\"' \r")"
     fi
     case "$L" in
         ru|en) ;;
@@ -76,7 +76,9 @@ OFFSITE="$(setting SEKVYR_BACKUP_OFFSITE "")"
 PASS_FILE="$APP/secret/backup.pass"
 STATE="$APP/data/backup.json"
 STAMP="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-NAME="sekvyr-$(date -u +%Y%m%d-%H%M%S).sql.sealed"
+# Время в имени не единственное: у всех панелей одно расписание, и с общим
+# каталогом на принимающей машине одна молча затирала копии другой.
+NAME="sekvyr-$(date -u +%Y%m%d-%H%M%S)-$(hostname | tr -cd 'A-Za-z0-9.-' | cut -c1-40)-$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n').sql.sealed"
 
 cd "$APP"
 
@@ -132,6 +134,9 @@ if command -v flock >/dev/null 2>&1; then
         msg "бэкап уже идет, этот запуск пропущен" "a backup is already running, this run is skipped" >&2
         exit 75
     fi
+    # Недописанный файл от прерванного запуска: ротация его не видит. Под
+    # блокировкой чужой работающий бэкап сюда не попадет.
+    rm -f "$DEST"/sekvyr-*.sql.sealed.part
 fi
 
 # --- пароль ----------------------------------------------------------------

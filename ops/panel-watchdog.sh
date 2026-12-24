@@ -25,7 +25,7 @@ set -u
 pick_lang() {
     L="${SEKVYR_LANG:-}"
     if [ -z "$L" ] && [ -n "${APP:-}" ] && [ -r "${APP:-}/.env" ]; then
-        L="$(grep -m1 '^SEKVYR_LANG=' "$APP/.env" | cut -d= -f2- | tr -d "\"' ")"
+        L="$(grep '^SEKVYR_LANG=' "$APP/.env" | tail -n 1 | cut -d= -f2- | tr -d "\"' \r")"
     fi
     case "$L" in
         ru|en) ;;

@@ -21,8 +21,11 @@ write_host_state() (
 # drops to uid 10001. Callers set DC first. A running backend is used as it is:
 # `compose run` starts a second copy on the same networks, and a site that pins
 # the backend to a fixed address got "Address already in use" on every backup.
+# Running is not enough: a backend that restarts in a loop (old code on a newer
+# schema, exactly when a restore is needed) died in the middle of the command.
+# It never becomes healthy.
 panel_python() {
-    if [ -n "$($DC ps --status running -q backend </dev/null 2>/dev/null)" ]; then
+    if [ "$($DC ps --status running --format '{{.Health}}' backend </dev/null 2>/dev/null)" = healthy ]; then
         $DC exec -T backend python "$@"
     else
         $DC run --rm --no-deps -T --entrypoint python backend "$@"
@@ -31,12 +34,13 @@ panel_python() {
 
 # A setting from the environment, otherwise its line in the panel .env ($APP).
 # .env is never executed: the value is taken as it is, without substitutions.
+# Of a repeated key the last line counts, as in compose.
 setting() {
     _v="$(printenv "$1" 2>/dev/null || true)"
     if [ -z "$_v" ] && [ -r "$APP/.env" ]; then
         # A comment at the end of the line (KEEP=14  # two weeks) is cut off,
         # as compose does, and so are the quotes around the value.
-        _v="$(grep -m1 "^$1=" "$APP/.env" | cut -d= -f2- | sed -e 's/[[:space:]]#.*$//' \
+        _v="$(grep "^$1=" "$APP/.env" | tail -n 1 | cut -d= -f2- | sed -e 's/[[:space:]]#.*$//' \
             -e 's/[[:space:]]*$//' -e "s/^['\"]//" -e "s/['\"]\$//")"
     fi
     printf '%s' "${_v:-$2}"

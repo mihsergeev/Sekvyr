@@ -100,6 +100,12 @@ case "$DIR" in
 esac
 DIR="$(printf '%s' "$DIR" | sed 's:/*$::')"
 [ -n "$DIR" ] || DIR=/
+# The path goes into the cron schedule as it is: with
+# a space the shell of cron runs half of it, and backups never start.
+case "$DIR" in
+    *[[:space:]%\"\'\`\$\\\;\&\|\<\>\(\)]*)
+        die "--dir must not contain spaces, quotes, % and other characters special to the shell: $DIR" ;;
+esac
 cd / || die "could not change to /"
 
 # -- 1. Ports ----------------------------------------------------------------
@@ -350,12 +356,15 @@ if [ "$BUILD" = "1" ]; then
 else
     COMPOSE_LIST="compose.yml:compose.ghcr.yml:compose.caddy.yml"
 fi
+# .env saved by a Windows editor: the CR stuck to every value, and an overlay
+# of your own was taken for a missing file.
+if [ -f .env ] && grep -q "$CR\$" .env; then sed -i "s/$CR\$//" .env; fi
 if [ -f .env ] && grep -q '^COMPOSE_FILE=' .env; then
     # Overlays of your own (install.md suggests adding them here) stay at the
     # end of the list: the script replaces only its own files. Quotes and a
     # comment at the end of the line are not file names; a file that is gone
     # would break every docker compose call, so it is left out.
-    OLD_LIST=$(grep -m1 '^COMPOSE_FILE=' .env | cut -d= -f2- | sed -e 's/[[:space:]][[:space:]]*#.*$//' | tr -d "\"'")
+    OLD_LIST=$(grep '^COMPOSE_FILE=' .env | tail -n 1 | cut -d= -f2- | sed -e 's/[[:space:]][[:space:]]*#.*$//' | tr -d "\"'")
     for f in $(echo "$OLD_LIST" | tr ':' ' '); do
         case "${f#./}" in
             compose.yml|compose.ghcr.yml|compose.caddy.yml) ;;
@@ -659,6 +668,11 @@ else
     docker compose $FILES up -d --pull missing ||
         die "the panel did not start, the reason is above. Its logs: docker compose logs --tail=50 in $DIR"
 fi
+# A start interrupted while a container was being replaced leaves the new one
+# created, and compose v5 then only removes the old one.
+if [ -n "$(docker compose $FILES ps -a --status created -q </dev/null 2>/dev/null || true)" ]; then
+    docker compose $FILES up -d </dev/null || true
+fi
 
 say "Waiting for the panel to answer"
 # Ask from the INSIDE: from outside we would connect from the server's own
@@ -690,6 +704,29 @@ fi
 WRONG=0
 if [ "$BUILD" = "0" ] && [ -n "$RUNNING" ] && [ "$RUNNING" != "${TAG#v}" ]; then WRONG=1; fi
 
+# caddy gets the certificate after the containers are up, and without it the
+# address does not open. The machine API is not behind the allow-list, and curl
+# checks the certificate as a browser would. Asked through this server first: a
+# hosting without hairpin NAT does not answer on its own public address.
+CERT=1
+CERT_ERROR=""
+if [ "$ready" = "1" ] && [ "$WRONG" = "0" ] && command -v curl >/dev/null 2>&1; then
+    CERT=0
+    CHECK="https://$DOMAIN/api/v1/machine/install.sh"
+    say "Waiting for the certificate of $DOMAIN"
+    i=0
+    while [ $i -lt 20 ]; do
+        if CERT_ERROR=$(curl -q -fsS -o /dev/null --noproxy '*' --max-time 10 \
+                --resolve "$DOMAIN:443:127.0.0.1" "$CHECK" 2>&1 </dev/null) ||
+            curl -q -fsS -o /dev/null --max-time 10 "$CHECK" >/dev/null 2>&1 </dev/null; then
+            CERT=1
+            break
+        fi
+        i=$((i + 1))
+        sleep 3
+    done
+fi
+
 # -- 10. Maintenance ---------------------------------------------------------
 # Backups and the watchdog are installed right away, not "later": later never
 # comes, and a panel holding other people's secrets without backups is worse
@@ -715,6 +752,11 @@ fi
 if [ "$CRON" = "1" ] && [ ! -d /etc/cron.d ]; then
     say "WARNING: there is no /etc/cron.d here, so nightly backups and the watchdog are NOT scheduled. Run $DIR/ops/backup.sh daily and $DIR/ops/panel-watchdog.sh every 5 minutes some other way"
 fi
+# The directory alone means nothing: Debian and Ubuntu have it without cron too.
+if [ "$CRON" = "1" ] && [ -d /etc/cron.d ] && ! command -v cron >/dev/null 2>&1 &&
+    ! command -v crond >/dev/null 2>&1 && ! command -v crontab >/dev/null 2>&1; then
+    say "WARNING: cron is not installed here, so nightly backups and the watchdog will NOT run. Install it (apt install cron), the schedules are already in /etc/cron.d"
+fi
 
 # Passwords are printed once: the owner password on the first install that
 # reaches this screen, the backup password when this run created it (a first
@@ -725,7 +767,14 @@ BACKUP_PW=""
 [ "$BACKUP_NEW" = "1" ] && [ -s "$DIR/secret/backup.pass" ] && BACKUP_PW=$(cat "$DIR/secret/backup.pass")
 
 printf '\n\033[32m════════════════════════════════════════════════════════\033[0m\n'
-if [ "$ready" = "1" ]; then
+if [ "$CERT" = "0" ]; then
+    printf '  The panel is running, but \033[1mhttps://%s\033[0m does not open yet:\n' "$DOMAIN"
+    printf '  %s\n' "$CERT_ERROR"
+    printf '  The usual reason is that caddy has no certificate. Let'"'"'s Encrypt must reach\n'
+    printf '  this server on ports 80 and 443, and the name must point here: check DNS and\n'
+    printf '  the firewall of your hosting. caddy retries by itself. Why it fails:\n'
+    printf '  docker compose logs --tail=20 in %s\n' "$CADDY_DIR"
+elif [ "$ready" = "1" ]; then
     printf '  The panel is ready:  \033[1mhttps://%s\033[0m\n' "$DOMAIN"
 else
     printf '  The containers are up, but the panel does not answer yet.\n'

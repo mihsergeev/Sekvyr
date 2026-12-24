@@ -376,7 +376,7 @@ jobs:
         shell: bash
         run: |
           sudo SEKVYR_APP="$PWD" sh ops/backup.sh > /dev/null
-          file=$(sudo jq -er 'select(.ok == true) | .file | strings | select(test("^sekvyr-[0-9]{8}-[0-9]{6}\\.sql\\.sealed$"))' data/backup.json)
+          file=$(sudo jq -er 'select(.ok == true) | .file | strings | select(test("^sekvyr-[0-9]{8}-[0-9]{6}-[A-Za-z0-9.-]+-[0-9a-f]{6}\\.sql\\.sealed$"))' data/backup.json)
           { sudo cat secret/backup.pass && printf '\n' && sudo cat "backups/$file"; } \
             | docker compose run --rm --no-deps -T --entrypoint python backend -c "
           import sys
