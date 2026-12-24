@@ -674,7 +674,7 @@ export function ServersPage({
       {auth.isManager && clusters.length > 0 && (
         <div className="stack">
           <h3>{t('Кластеры')}</h3>
-          <div className="card band-card">
+          <div className="card band-card table-scroll">
             <table className="grid">
               <thead>
                 <tr>

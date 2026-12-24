@@ -11,6 +11,11 @@ import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from 're
 
 const stack: HTMLElement[] = []
 
+/** Верхнее открытое окно, если оно есть. */
+export function topModal(): HTMLElement | null {
+  return stack.at(-1) ?? null
+}
+
 const FOCUSABLE = 'a[href], button, input, select, textarea, [tabindex]'
 
 function reachable(root: HTMLElement): HTMLElement[] {
@@ -71,7 +76,13 @@ export function ModalBackdrop({
     }
     // Фокус уводит и сама страница ("/" ставит курсор в поиск под окном).
     const onFocus = (event: FocusEvent) => {
-      if (mine() && !me.contains(event.target as Node)) box.focus({ preventScroll: true })
+      const target = event.target as HTMLElement
+      if (!mine() || me.contains(target)) return
+      // autoFocus окна, открытого поверх, срабатывает раньше, чем это окно
+      // попадает в стопку: отобранный у него фокус уже не вернулся бы в поле.
+      const above = target.closest?.<HTMLElement>('.modal-backdrop')
+      if (above && !stack.includes(above)) return
+      box.focus({ preventScroll: true })
     }
     document.addEventListener('keydown', onKey, true)
     document.addEventListener('focusin', onFocus)

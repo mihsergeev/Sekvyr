@@ -409,6 +409,12 @@ export function EnvironmentPage({
     }
   }
 
+  // Что на экране сейчас: перечитывание списка сверяется с этим.
+  const onScreen = useRef({ opened, rows, modal })
+  onScreen.current = { opened, rows, modal }
+  // Ключи, которые удалили или перенесли здесь же: их черновик человек бросил сам.
+  const removed = useRef(new Set<string>())
+
   const reload = useCallback(async () => {
     try {
       const [permissions, secrets, waiting] = await Promise.all([
@@ -421,10 +427,27 @@ export function EnvironmentPage({
       // Ключ удалили или переименовали: его открытая строка пропала с экрана,
       // а черновик от нее спрашивал бы "Уйти, не сохранив?" про невидимое.
       const here = new Set(secrets.map(key))
+      const seen = onScreen.current
+      // Удалил кто-то другой: набранное продолжается в окне правки, как при
+      // любом другом расхождении версий, а не пропадает молча. Окно занято -
+      // черновик ждет следующего обновления.
+      const orphans = Object.entries(seen.opened).filter(
+        ([id, row]) => !here.has(id) && edited(row) && !removed.current.has(id),
+      )
+      const [orphan] = seen.modal ? [] : orphans
+      const waits = new Set(orphans.map(([id]) => id))
+      if (orphan) waits.delete(orphan[0])
+      const secret = orphan && seen.rows.find((row) => key(row) === orphan[0])
+      if (orphan && secret) {
+        const [, row] = orphan
+        const value =
+          row.json && !jsonProblem(row.draft) ? compactJson(row.draft) : fromField(row.value, row.draft)
+        setModal({ kind: 'edit', secret, resume: { value, version: row.version, current: 0 } })
+      }
       setOpened((prev) =>
-        Object.keys(prev).every((id) => here.has(id))
+        Object.keys(prev).every((id) => here.has(id) || waits.has(id))
           ? prev
-          : Object.fromEntries(Object.entries(prev).filter(([id]) => here.has(id))),
+          : Object.fromEntries(Object.entries(prev).filter(([id]) => here.has(id) || waits.has(id))),
       )
       setPending(waiting)
       setLoaded(true)
@@ -439,6 +462,14 @@ export function EnvironmentPage({
     setOpenMenu(null)
     void reload()
   }, [reload])
+
+  // Родителя сменили в настройках проекта: унаследованные ключи теперь другие.
+  const parentWas = useRef(parentName)
+  useEffect(() => {
+    if (parentWas.current === parentName) return
+    parentWas.current = parentName
+    void reload()
+  }, [parentName, reload])
 
   useEffect(() => {
     setMissing([])
@@ -1050,7 +1081,10 @@ export function EnvironmentPage({
     })
     if (!yes) return
     const done = await act(async () => {
-      for (const row of rows) await deleteSecret(envId, row.name, row.path)
+      for (const row of rows) {
+        removed.current.add(key(row))
+        await deleteSecret(envId, row.name, row.path)
+      }
       unpick()
     })
     if (done) offerRestore(t('Удалено ключей: {n}', { n: rows.length }), rows)
@@ -1138,9 +1172,30 @@ export function EnvironmentPage({
     })
   }
 
+  // Одно решение за раз, до обновленного списка: строки поднимаются на место
+  // решенной, и второй щелчок подтверждал следующую правку, не глядя.
+  const [reviewing, setReviewing] = useState(false)
+  const deciding = useRef(false)
   async function review(row: PendingRow, approve: boolean) {
+    if (deciding.current) return
+    deciding.current = true
+    setReviewing(true)
+    try {
+      await decideOn(row, approve)
+    } finally {
+      deciding.current = false
+      setReviewing(false)
+    }
+  }
+
+  async function decideOn(row: PendingRow, approve: boolean) {
     if (approve) {
-      await act(() => approveSecret(envId, row.name, row.path, row.version))
+      const yes = await confirm({
+        title: t('Подтвердить правку?'),
+        text: `${row.path === '/' ? '' : `${row.path}/`}${row.name} · ${row.author}`,
+        submit: t('Подтвердить'),
+      })
+      if (yes) await act(() => approveSecret(envId, row.name, row.path, row.version))
       return
     }
     const answer = await ask({
@@ -1328,11 +1383,16 @@ export function EnvironmentPage({
               <span className="spacer" />
               {can.approve ? (
                 <>
-                  <button className="ghost small-btn" onClick={() => void review(p, true)}>
+                  <button
+                    className="ghost small-btn"
+                    disabled={reviewing}
+                    onClick={() => void review(p, true)}
+                  >
                     {t('Подтвердить')}
                   </button>
                   <button
                     className="ghost small-btn danger-text"
+                    disabled={reviewing}
                     onClick={() => void review(p, false)}
                   >
                     {t('Отклонить')}
@@ -2185,7 +2245,10 @@ export function EnvironmentPage({
                                           danger: true,
                                         })
                                         if (!yes) return
-                                        if (await act(() => deleteSecret(envId, s.name, s.path))) {
+                                        if (await act(() => {
+                                          removed.current.add(id)
+                                          return deleteSecret(envId, s.name, s.path)
+                                        })) {
                                           offerRestore(t('{name}: ключ удален', { name: s.name }), [s])
                                         }
                                       }}

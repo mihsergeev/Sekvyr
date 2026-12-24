@@ -77,13 +77,16 @@ export function AccessPage({
   onOpenServer: (machine: { id: number; name: string }) => void
 }) {
   const { t } = useI18n()
-  const { ask, confirm } = useDialogs()
+  const { ask, confirm, notify } = useDialogs()
   const [policies, setPolicies] = useState<PolicyRow[]>([])
   const [groups, setGroups] = useState<GroupRow[]>([])
   const [users, setUsers] = useState<PanelUser[]>([])
   const [projects, setProjects] = useState<Project[]>([])
   const [envs, setEnvs] = useState<Environment[]>([])
   const [error, setError] = useState('')
+  // Отказ и отправка окна "Выдать доступ": ошибка страницы под ним не видна.
+  const [grantError, setGrantError] = useState('')
+  const [sending, setSending] = useState(false)
   const [filter, setFilter] = useState('')
   // Первый ответ сервера получен: до него список не пуст, а неизвестен.
   const [ready, setReady] = useState(false)
@@ -106,7 +109,7 @@ export function AccessPage({
   const [require2fa, setRequire2fa] = useState(false)
 
   useEscape(() => setMenu(null), menu !== null)
-  useEscape(() => setGranting(false), granting && menu === null)
+  useEscape(() => !sending && setGranting(false), granting && menu === null)
 
   const reload = useCallback(async () => {
     try {
@@ -226,11 +229,20 @@ export function AccessPage({
     setEffect('allow')
     setExpires('')
     setRequire2fa(false)
+    setGrantError('')
     setGranting(true)
   }
 
+  // Окном, а не строкой наверху: в длинном списке шапка страницы далеко за
+  // экраном, и отказ там выглядел как удавшееся действие.
+  async function refuse(e: unknown) {
+    await notify(t('Не получилось'), e instanceof Error ? e.message : String(e))
+  }
+
   async function add() {
-    if (subjectId === '') return
+    if (subjectId === '' || sending) return
+    setSending(true)
+    setGrantError('')
     try {
       await createPolicy({
         subject_type: subjectType,
@@ -247,10 +259,13 @@ export function AccessPage({
         require_2fa: subjectType !== 'machine' && require2fa,
       })
       setGranting(false)
-      await reload()
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      setGrantError(e instanceof Error ? e.message : String(e))
+      return
+    } finally {
+      setSending(false)
     }
+    await reload()
   }
 
   // Отзыв и снятие запрета спрашивают: пункт меню стоит под рукой, а промах
@@ -276,7 +291,7 @@ export function AccessPage({
       await deletePolicy(policy.id)
       await reload()
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      await refuse(e)
     }
   }
 
@@ -298,7 +313,9 @@ export function AccessPage({
       }
       await reload()
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      // Часть прав могла уже уйти.
+      void reload()
+      await refuse(e)
     }
   }
 
@@ -314,14 +331,11 @@ export function AccessPage({
           hint: t('право, выданное группе, действует на всех её участников'),
         },
       ],
+      send: async (values) => {
+        await createGroup(values.name.trim())
+      },
     })
-    if (!answer) return
-    try {
-      await createGroup(answer.name.trim())
-      await reload()
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
-    }
+    if (answer) await reload()
   }
 
   async function joinGroup(group: GroupRow) {
@@ -339,15 +353,12 @@ export function AccessPage({
           value: candidates[0]?.username ?? '',
         },
       ],
+      send: async (values) => {
+        const user = candidates.find((c) => c.username === values.user)
+        if (user) await addGroupMember(group.id, user.id)
+      },
     })
-    const user = candidates.find((c) => c.username === answer?.user)
-    if (!user) return
-    try {
-      await addGroupMember(group.id, user.id)
-      await reload()
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
-    }
+    if (answer) await reload()
   }
 
   async function leaveGroup(group: GroupRow, username: string) {
@@ -366,7 +377,7 @@ export function AccessPage({
       await removeGroupMember(group.id, user.id)
       await reload()
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      await refuse(e)
     }
   }
 
@@ -641,7 +652,7 @@ export function AccessPage({
                                   await deleteGroup(g.id)
                                   await reload()
                                 } catch (e) {
-                                  setError(e instanceof Error ? e.message : String(e))
+                                  await refuse(e)
                                 }
                               }}
                             >
@@ -790,11 +801,13 @@ export function AccessPage({
               </label>
             )}
 
+            {grantError && <p className="form-error">{grantError}</p>}
+
             <div className="row-actions dialog-actions">
-              <button className="ghost" onClick={() => setGranting(false)}>
+              <button className="ghost" onClick={() => setGranting(false)} disabled={sending}>
                 {t('Отмена')}
               </button>
-              <button onClick={add} disabled={subjectId === '' || actions.length === 0}>
+              <button onClick={add} disabled={sending || subjectId === '' || actions.length === 0}>
                 {t('Выдать доступ')}
               </button>
             </div>

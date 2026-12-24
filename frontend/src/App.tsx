@@ -119,7 +119,7 @@ export default function App() {
   // Открытый вопрос (защита ухода, подтверждение) при выходе по бездействию и
   // конце сессии закрывается как отмена: иначе он висел над экраном входа, а
   // "Уйти" потом уводило адрес на страницу, куда шли до выхода.
-  const { dismiss } = useDialogs()
+  const { dismiss, isOpen, cancel } = useDialogs()
   const loadRevision = useRef(0)
   const [loading, setLoading] = useState(true)
   // Панель не ответила при загрузке. Это не конец сессии: токен цел, и экран
@@ -169,6 +169,9 @@ export default function App() {
     if (!auth) return
     let waiting = 0
     const onKey = (event: KeyboardEvent) => {
+      // Под открытым вопросом сочетания молчат: палитра вставала под окном и
+      // забирала из него набор, а переход оставлял вопрос над чужой страницей.
+      if (isOpen()) return
       const target = event.target as HTMLElement | null
       const typing =
         target instanceof HTMLInputElement ||
@@ -207,7 +210,7 @@ export default function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [auth, setView])
+  }, [auth, setView, isOpen])
 
   const companyName = branding?.company_name
   useEffect(() => {
@@ -235,6 +238,9 @@ export default function App() {
       const guard = leaveGuard()
       if (!guard || agreed) {
         agreed = false
+        // Вопрос относился к странице, с которой ушли: "Удалить" в нем било бы
+        // по тому, чего на экране уже нет.
+        cancel()
         return setViewState(target)
       }
       // "Назад" адрес уже сменил: возвращаем его, пока человек не ответил.
@@ -249,11 +255,20 @@ export default function App() {
     }
     window.addEventListener('popstate', onPop)
     return () => window.removeEventListener('popstate', onPop)
-  }, [])
+  }, [cancel])
   const [changingPassword, setChangingPassword] = useState(false)
   const [about, setAbout] = useState(false)
   const [hotkeys, setHotkeys] = useState(false)
   const [idleMinutes, setIdleMinutes] = useState(idleLimit)
+  // Срок меняют и в соседней вкладке. Без этого она выходила бы по нему одна,
+  // не зная о работе здесь, и уносила общую сессию вместе с набранным.
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === IDLE_KEY || event.key === null) setIdleMinutes(idleLimit())
+    }
+    window.addEventListener('storage', onStorage)
+    return () => window.removeEventListener('storage', onStorage)
+  }, [])
   // Палитра перехода: одно поле, в котором ищется вся панель.
   const [palette, setPalette] = useState(false)
   const [twoFactor, setTwoFactor] = useState(false)

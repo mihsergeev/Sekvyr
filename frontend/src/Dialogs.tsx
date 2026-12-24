@@ -89,6 +89,10 @@ type Dialogs = {
   /** Закрыть открытое окно как отмену: выход по бездействию и конец сессии
    *  не оставляют вопрос висеть над экраном входа. */
   dismiss: () => void
+  /** Открыто ли окно вопроса прямо сейчас. */
+  isOpen: () => boolean
+  /** Закрыть окно как отмену, а сообщения оставить. */
+  cancel: () => void
 }
 
 const DialogContext = createContext<Dialogs>({
@@ -97,6 +101,8 @@ const DialogContext = createContext<Dialogs>({
   notify: async () => true,
   toast: () => {},
   dismiss: () => {},
+  isOpen: () => false,
+  cancel: () => {},
 })
 
 export type ToastAction = { label: string; run: () => void }
@@ -204,9 +210,19 @@ export function DialogProvider({ children }: { children: ReactNode }) {
     setSending(false)
   }, [])
 
+  const push = useCallback((text: string, action: ToastAction | undefined, ms: number) => {
+    const id = nextToast.current++
+    setToasts((list) => [...list, { id, text, action }])
+    window.setTimeout(() => setToasts((list) => list.filter((item) => item.id !== id)), ms)
+  }, [])
+
+  const isOpen = useCallback(() => resolve.current !== null, [])
+
   const ask = useCallback<Dialogs['ask']>(
     (options) =>
       new Promise((done) => {
+        // Вытесненное окно - отмена: его вызвавший иначе ждал бы вечно.
+        resolve.current?.(null)
         resolve.current = done as (value: unknown) => void
         serial.current += 1
         setSending(false)
@@ -223,6 +239,7 @@ export function DialogProvider({ children }: { children: ReactNode }) {
   const confirm = useCallback<Dialogs['confirm']>(
     (options) =>
       new Promise((done) => {
+        resolve.current?.(null)
         resolve.current = done as (value: unknown) => void
         serial.current += 1
         setSending(false)
@@ -235,30 +252,36 @@ export function DialogProvider({ children }: { children: ReactNode }) {
   const notify = useCallback<Dialogs['notify']>(
     (title, text) =>
       new Promise((done) => {
+        if (resolve.current) {
+          // Отказ действия, начатого раньше, не закрывает окно, в котором
+          // человек уже набирает другое.
+          push(text ? `${title}: ${text}` : title, undefined, 15_000)
+          done(true)
+          return
+        }
         resolve.current = done as (value: unknown) => void
         serial.current += 1
         setSending(false)
         setFailure('')
         setState({ kind: 'notify', options: { title, text } })
       }),
-    [],
+    [push],
   )
 
-  const dismiss = useCallback(() => {
+  const cancel = useCallback(() => {
     if (resolve.current) finish(null)
-    setToasts([])
   }, [finish])
 
+  const dismiss = useCallback(() => {
+    cancel()
+    setToasts([])
+  }, [cancel])
+
   const toast = useCallback<Dialogs['toast']>((text, action) => {
-    const id = nextToast.current++
-    setToasts((list) => [...list, { id, text, action }])
     // Три секунды: успеть прочитать короткую фразу и не мешать дальше. С
     // кнопкой дольше: за три секунды "Вернуть" не успевают даже найти глазами.
-    window.setTimeout(
-      () => setToasts((list) => list.filter((item) => item.id !== id)),
-      action ? 15_000 : 3000,
-    )
-  }, [])
+    push(text, action, action ? 15_000 : 3000)
+  }, [push])
 
   // Пока идет отправка, Escape остается у окна и ничего не делает: снять окно
   // со стопки значило отдать Escape окну под ним, и закрывалось оно, а
@@ -322,7 +345,10 @@ export function DialogProvider({ children }: { children: ReactNode }) {
     state?.options.text && split(state.options.text).some((b) => b.kind === 'code'),
   )
 
-  const dialogs = useMemo(() => ({ ask, confirm, notify, toast, dismiss }), [ask, confirm, notify, toast, dismiss])
+  const dialogs = useMemo(
+    () => ({ ask, confirm, notify, toast, dismiss, isOpen, cancel }),
+    [ask, confirm, notify, toast, dismiss, isOpen, cancel],
+  )
   return (
     <DialogContext.Provider value={dialogs}>
       {children}

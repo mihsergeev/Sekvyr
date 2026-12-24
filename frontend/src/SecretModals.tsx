@@ -678,6 +678,9 @@ export function decodeEnvFile(bytes: ArrayBuffer): string | null {
   }
 }
 
+/** Предел сервера на текст одного импорта (backend/app/api/secrets.py). */
+const IMPORT_MAX = 1_000_000
+
 export function ImportModal({
   envId,
   onClose,
@@ -699,6 +702,10 @@ export function ImportModal({
   useEscape(leave)
 
   async function submit() {
+    if (text.length > IMPORT_MAX) {
+      setError(t('Файл больше миллиона символов: разделите его и импортируйте по частям.'))
+      return
+    }
     setBusy(true)
     setError('')
     try {
@@ -860,6 +867,7 @@ const BulkRow = memo(function BulkRow({
             caret.current = null
           }}
           className="value-input"
+          aria-label={row.name}
           rows={rowsForInline(draft)}
           value={draft}
           readOnly={!canWrite}
@@ -871,6 +879,7 @@ const BulkRow = memo(function BulkRow({
       ) : (
         <input
           className="value-input"
+          aria-label={row.name}
           value={draft}
           readOnly={!canWrite}
           spellCheck={false}

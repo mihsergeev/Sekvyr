@@ -57,7 +57,7 @@ const ROLE_ORDER = (Object.keys(LEVELS) as Role[]).sort((a, b) => LEVELS[b] - LE
 export function UsersPage() {
   const { t } = useI18n()
   const auth = useAuth()
-  const { ask, confirm } = useDialogs()
+  const { ask, confirm, notify } = useDialogs()
   const [users, setUsers] = useState<PanelUser[]>([])
   const [error, setError] = useState('')
   // Первый ответ сервера получен: до него список не пуст, а неизвестен.
@@ -133,6 +133,12 @@ export function UsersPage() {
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     }
+  }
+
+  // Окном, а не строкой наверху: в длинном списке шапка страницы далеко за
+  // экраном, и отказ там выглядел как удавшееся действие.
+  async function refuse(e: unknown) {
+    await notify(t('Не получилось'), e instanceof Error ? e.message : String(e))
   }
 
   /** Последствия отключения или смены роли для окна подтверждения. */
@@ -221,7 +227,7 @@ export function UsersPage() {
       await updateUser(u.id, { role })
       await reload()
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      await refuse(err)
     }
   }
 
@@ -240,14 +246,11 @@ export function UsersPage() {
           optional: true,
         },
       ],
+      send: async ({ ips }) => {
+        await updateUser(u.id, { allow_ips: ips.trim() })
+      },
     })
-    if (!answer) return
-    try {
-      await updateUser(u.id, { allow_ips: answer.ips.trim() })
-      await reload()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    }
+    if (answer) await reload()
   }
 
   async function toggle(u: PanelUser) {
@@ -265,7 +268,7 @@ export function UsersPage() {
       await updateUser(u.id, { disabled: !u.disabled })
       await reload()
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      await refuse(err)
     }
   }
 
@@ -283,14 +286,11 @@ export function UsersPage() {
           check: (v) => passwordProblem(v, t),
         },
       ],
+      send: async ({ password }) => {
+        await resetUserPassword(u.id, password)
+      },
     })
-    if (!answer) return
-    try {
-      await resetUserPassword(u.id, answer.password)
-      await reload()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    }
+    if (answer) await reload()
   }
 
   /** Сброс второго фактора для учётки с младшей ролью. */
@@ -306,7 +306,7 @@ export function UsersPage() {
       await resetUserTotp(u.id)
       await reload()
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      await refuse(err)
     }
   }
 

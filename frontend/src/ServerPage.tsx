@@ -218,6 +218,8 @@ export function ServerPage({
   const [projects, setProjects] = useState<Project[]>([])
   const [missing, setMissing] = useState(false)
   const [error, setError] = useState('')
+  // Отдельно от ошибки действия: опрос каждые 30 с стирал отказ "Выключить".
+  const [loadError, setLoadError] = useState('')
   const [menu, setMenu] = useState<string | null>(null)
   // Версия агента, которую панель раздает: без нее "0.25.0" в заголовке
   // ничего не говорит - свежая она или полугодовой давности.
@@ -225,7 +227,7 @@ export function ServerPage({
 
   useEscape(() => setMenu(null), menu !== null)
 
-  const reload = useCallback(async () => {
+  const refresh = useCallback(async () => {
     try {
       const rows = await listMachines()
       const found = rows.find((m) => (id ? m.id === id : m.name === name)) ?? null
@@ -243,11 +245,15 @@ export function ServerPage({
           setKnown(false)
         }
       }
-      setError('')
+      setLoadError('')
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      setLoadError(e instanceof Error ? e.message : String(e))
     }
   }, [name, id])
+  const reload = useCallback(async () => {
+    setError('')
+    await refresh()
+  }, [refresh])
 
   useEffect(() => {
     void reload()
@@ -260,7 +266,7 @@ export function ServerPage({
       .catch(() => setProjects([]))
   }, [])
 
-  usePoll(reload, 30_000)
+  usePoll(refresh, 30_000)
 
   async function attach() {
     if (!machine) return
@@ -446,7 +452,13 @@ export function ServerPage({
   if (!machine) {
     return (
       <div className="stack">
-        <ErrorNote text={error} onClose={() => setError('')} />
+        <ErrorNote
+          text={error || loadError}
+          onClose={() => {
+            setError('')
+            setLoadError('')
+          }}
+        />
       </div>
     )
   }
@@ -459,7 +471,13 @@ export function ServerPage({
 
   return (
     <div className="stack">
-      <ErrorNote text={error} onClose={() => setError('')} />
+      <ErrorNote
+        text={error || loadError}
+        onClose={() => {
+          setError('')
+          setLoadError('')
+        }}
+      />
 
       <div className="server-title">
         <span

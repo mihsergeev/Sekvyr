@@ -320,6 +320,7 @@ export function ProjectPage({
   async function addEnv() {
     if (!project) return
     const current = startOperation()
+    let made: Awaited<ReturnType<typeof createEnvironment>> | null = null
     const answer = await ask({
       title: t('Новое окружение'),
       submit: t('Создать'),
@@ -360,26 +361,24 @@ export function ProjectPage({
             ]
           : []),
       ],
+      send: async (values) => {
+        const parent = envs.find((e) => String(e.id) === values.parent)
+        const source = envs.find((e) => String(e.id) === values.copy)
+        made = await createEnvironment(
+          project.id,
+          values.name.trim(),
+          parent?.id ?? null,
+          source?.id ?? null,
+        )
+      },
     })
-    if (!answer || !current()) return
-    const parent = envs.find((e) => String(e.id) === answer.parent)
-    const source = envs.find((e) => String(e.id) === answer.copy)
-    try {
-      const created = await createEnvironment(
-        project.id,
-        answer.name.trim(),
-        parent?.id ?? null,
-        source?.id ?? null,
-      )
-      if (!current()) return
-      await reload()
-      if (!current()) return
-      onEnvChosen(created.name, false)
-      if (created.copied) {
-        toast(`${t('скопировано значений')}: ${created.copied}`)
-      }
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+    const created = made as Awaited<ReturnType<typeof createEnvironment>> | null
+    if (!answer || !created || !current()) return
+    await reload()
+    if (!current()) return
+    onEnvChosen(created.name, false)
+    if (created.copied) {
+      toast(`${t('скопировано значений')}: ${created.copied}`)
     }
   }
 
@@ -496,7 +495,11 @@ export function ProjectPage({
       {settings && (
         <ProjectSettingsModal
           project={project}
-          onClose={() => setSettings(false)}
+          onClose={() => {
+            // Родителя окружения настройки меняют сразу, без "Сохранить".
+            setSettings(false)
+            void reload()
+          }}
           onSaved={() => {
             setSettings(false)
             void reload()

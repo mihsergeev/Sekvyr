@@ -1771,6 +1771,12 @@ button.consumer-open:hover .consumer-name {
   padding: 0;
 }
 
+/* Таблица шире телефона прокручивается сама, а не вся страница. Не для
+   карточек с меню в строках: прокрутка обрезала бы меню. */
+.table-scroll {
+  overflow-x: auto;
+}
+
 .band-card + .band-card {
   margin-top: 0.75rem;
 }
@@ -2324,7 +2330,8 @@ button.access-link:hover {
 
 .grant-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  /* minmax: длинное название проекта в списке раздвигало поля за край окна. */
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 0.75rem 1rem;
 }
 
@@ -2348,7 +2355,7 @@ button.access-link:hover {
 
   .grant-grid,
   .grant-checks {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -3219,7 +3226,7 @@ button.key-note-ok {
    стоит вплотную к своему ключу, а не через полэкрана. */
 .bulk-grid {
   display: grid;
-  grid-template-columns: max-content 1fr;
+  grid-template-columns: fit-content(45%) minmax(0, 1fr);
   column-gap: 1.1rem;
 }
 
@@ -3247,8 +3254,24 @@ button.key-note-ok {
   gap: 0.4rem;
   font-size: 0.8rem;
   font-weight: 600;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
   color: var(--text-muted);
+}
+
+.bulk-name .tag {
+  white-space: nowrap;
+}
+
+/* На телефоне имя над полем: рядом с длинным именем от поля оставалось две-три
+   буквы. */
+@media (max-width: 720px) {
+  .bulk-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .bulk-row {
+    row-gap: 0.3rem;
+  }
 }
 
 /* Поле темнее папки на темной теме и белее её на светлой: иначе поле и фон

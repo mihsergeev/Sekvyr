@@ -8,6 +8,8 @@
  * Возвращаем честный ответ, скопировалось или нет: тому, кто копирует секрет,
  * нельзя показывать "готово", если в буфере пусто.
  */
+import { topModal } from './ModalBackdrop'
+
 export async function copyToClipboard(text: string, current = () => true): Promise<boolean> {
   if (!current()) return false
   try {
@@ -27,12 +29,17 @@ export async function copyToClipboard(text: string, current = () => true): Promi
     field.style.position = 'fixed'
     field.style.opacity = '0'
     field.style.pointerEvents = 'none'
-    document.body.appendChild(field)
+    // Внутри открытого окна: оно держит фокус у себя, и из поля снаружи
+    // копировалось пустое выделение с ответом "получилось".
+    const back = document.activeElement
+    ;(topModal() ?? document.body).appendChild(field)
     try {
+      field.focus({ preventScroll: true })
       field.select()
-      return document.execCommand('copy')
+      return document.activeElement === field && document.execCommand('copy')
     } finally {
       field.remove()
+      if (back instanceof HTMLElement) back.focus({ preventScroll: true })
     }
   } catch {
     return false

@@ -81,6 +81,14 @@ const EN: Record<string, string> = {
     'No connection to the panel: check the network and try again',
   'Панель не отвечает (HTTP {code}): повторите чуть позже':
     'The panel is not answering (HTTP {code}): try again a little later',
+  'Слишком много данных за один раз: разделите их на части':
+    'Too much data at once: split it into parts',
+  'Файл больше миллиона символов: разделите его и импортируйте по частям.':
+    'The file is longer than a million characters: split it and import it in parts.',
+  'Подтвердить правку?': 'Approve this change?',
+  'Перенос еще идет': 'The migration is still running',
+  'Уйти можно: панель допишет ключи сама. Итог останется только в журнале.':
+    'You can leave: the panel will finish writing the keys on its own. The result will only be in the audit log.',
   'Сессия при этом не закончилась: когда панель ответит, работа продолжится с того же места.':
     'Your session has not ended: once the panel answers, you continue where you left off.',
   Повторить: 'Try again',

@@ -122,6 +122,8 @@ function errorText(body: unknown, status: number): string {
   if (status >= 502 && status <= 504) {
     return tr('Панель не отвечает (HTTP {code}): повторите чуть позже', { code: status })
   }
+  // Отказ прокси по размеру тела: до панели запрос не дошел.
+  if (status === 413) return tr('Слишком много данных за один раз: разделите их на части')
   return tr('Ошибка HTTP {code}', { code: status })
 }
 

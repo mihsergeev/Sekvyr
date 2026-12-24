@@ -104,9 +104,11 @@ export function OpsPage() {
         text: t('Пустое поле оставит прежнее значение, «-» выключит канал.'),
         submit: t('Сохранить'),
         fields: editableAlertFields,
+        send: async (values) => {
+          await saveAlerts(values)
+        },
       })
       if (!answer) return
-      await saveAlerts(answer)
       setNote(t('Сохранено'))
     })
 
@@ -116,7 +118,9 @@ export function OpsPage() {
       if (res.sent) {
         setNote(t('Сообщение отправлено — проверьте канал'))
       } else {
-        setError(res.errors.join('; '))
+        // Исключением: успешное действие перечитывает страницу и стирает
+        // ошибку, и отказ канала мелькал и пропадал.
+        throw new Error(res.errors.join('; '))
       }
     })
 

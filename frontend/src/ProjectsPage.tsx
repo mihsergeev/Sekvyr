@@ -262,6 +262,7 @@ export function ProjectsPage({
   }, [projects])
 
   async function add() {
+    let created: Awaited<ReturnType<typeof createProject>> | null = null
     const answer = await ask({
       title: t('Новый проект'),
       submit: t('Создать'),
@@ -293,21 +294,20 @@ export function ProjectsPage({
           optional: true,
         },
       ],
+      // Занятое имя - ответ в окне: группу и окружения набирать заново незачем.
+      send: async ({ slug, group, envs }) => {
+        created = await createProject(
+          slug.trim(),
+          '',
+          group.trim(),
+          envs.split(/[\s,]+/).filter(Boolean),
+        )
+      },
     })
-    if (!answer) return
-    const slug = answer.slug
-    const group = answer.group
-    const envs = answer.envs
-      .split(/[\s,]+/)
-      .map((name) => name.trim())
-      .filter(Boolean)
-    try {
-      const created = await createProject(slug.trim(), '', group.trim(), envs)
-      await reload()
-      onOpen(created.group_slug, created.slug)
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
-    }
+    const made = created as Awaited<ReturnType<typeof createProject>> | null
+    if (!answer || !made) return
+    await reload()
+    onOpen(made.group_slug, made.slug)
   }
 
   // Хотя бы один агент отчитался за последний час: тогда число серверов в

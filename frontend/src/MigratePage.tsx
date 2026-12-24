@@ -10,7 +10,9 @@ import {
   type MigrateSource,
 } from './api'
 import { ErrorNote } from './Notes'
+import { useDialogs } from './Dialogs'
 import { useI18n } from './i18n'
+import { holdLeave } from './leave'
 import { serverText } from './serverText'
 
 /* Перенос из Infisical и Vault.
@@ -27,6 +29,7 @@ import { serverText } from './serverText'
 
 export function MigratePage() {
   const { t } = useI18n()
+  const { confirm } = useDialogs()
   const [source, setSource] = useState<'infisical' | 'vault'>('infisical')
   const [url, setUrl] = useState('')
   const [clientId, setClientId] = useState('')
@@ -87,6 +90,25 @@ export function MigratePage() {
     target_path: targetPath.trim() || '/',
   })
 
+  // Итог переноса виден только здесь: уход посреди записи терял его молча.
+  const [moving, setMoving] = useState(false)
+  useEffect(() => {
+    if (!moving) return
+    const release = holdLeave(() =>
+      confirm({
+        title: t('Перенос еще идет'),
+        text: t('Уйти можно: панель допишет ключи сама. Итог останется только в журнале.'),
+        submit: t('Уйти'),
+      }),
+    )
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault()
+    window.addEventListener('beforeunload', warn)
+    return () => {
+      release()
+      window.removeEventListener('beforeunload', warn)
+    }
+  }, [moving, confirm, t])
+
   async function run(action: () => Promise<void>) {
     setBusy(true)
     setError('')
@@ -138,7 +160,8 @@ export function MigratePage() {
   const move = () =>
     run(async () => {
       if (!previewed) return
-      const res = await applyMigration({ ...previewed, overwrite })
+      setMoving(true)
+      const res = await applyMigration({ ...previewed, overwrite }).finally(() => setMoving(false))
       setPreview(null)
       setPreviewed(null)
       setDone(
