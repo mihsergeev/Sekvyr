@@ -124,7 +124,14 @@ swapping two values, or giving a value another key's name or folder by editing
 tables all fail - the read errors out instead of silently returning something
 plausible.
 
-**What remains.** Rolling back: with write access to the tables one can make an
+**What remains.** Signing in as a person. The accounts live in the same
+database: with write access to the tables one can give the owner another
+password hash, switch the second factor off and sign in, and an unsealed panel
+will return the values of ordinary projects. What stands in the way is a sealed
+panel and the address allow-list of the admin UI. So keep write access to the
+database under the same control as root on the panel host.
+
+Rolling back: with write access to the tables one can make an
 older version current again or point an environment at another parent, and
 every value involved decrypts honestly. Only the audit log and backups show it.
 And deletion. Anyone with database access can destroy it; backups

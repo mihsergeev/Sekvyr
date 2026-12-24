@@ -17,7 +17,8 @@ different situations here, and confusing them is expensive.
 **The database dump.** Taken on a schedule by `ops/backup.sh`. The database
 holds ciphertext: without the root key not a single value can be read out of a
 dump. The dump is still encrypted with its own password, because it carries
-password hashes, machine secret hashes and the whole structure of the vault.
+password hashes, second-factor (TOTP) keys in plain text, machine secret hashes
+and the whole structure of the vault.
 
 **The root key.** It is not in the backup and must not be: a dump and a key that
 travel together turn all the encryption into decoration. Depending on how the
