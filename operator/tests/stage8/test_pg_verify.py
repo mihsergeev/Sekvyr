@@ -177,6 +177,14 @@ class PGVerificationTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "reached its bound"):
             pg.verify_summary(b"x" * (pg.MAX_LOG - len(LOG)) + LOG.encode())
 
+    def test_summary_of_a_run_longer_than_a_minute(self):
+        good = "%d passed, 157 warnings in 69.11s (0:01:09)" % pg.PASSED
+        pg.verify_summary(good.encode())
+        for bad in (good.replace("%d passed" % pg.PASSED, "%d passed, 1 skipped" % (pg.PASSED - 1)),
+                "1 failed, " + good, good + " extra", good.replace("(0:01:09)", "(slow)")):
+            with self.assertRaisesRegex(RuntimeError, "Expected exactly"):
+                pg.verify_summary(bad.encode())
+
     def test_generated_cri_name_needs_exact_archive_wrapper_and_root(self):
         root = IMAGE.split("@", 1)[1]
         def wrapper(image_root):

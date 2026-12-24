@@ -21,7 +21,8 @@ UID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\Z")
 DNS = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\Z")
 # tests/test_pg_migrations.py (5) and tests/test_pg_races.py (12) in the backend test image.
 PASSED = 17
-SUMMARY = re.compile(str(PASSED) + r" passed(?:, [1-9][0-9]* warnings?)? in [0-9]+(?:\.[0-9]+)?s\Z")
+SUMMARY = re.compile(str(PASSED) + r" passed(?:, [1-9][0-9]* warnings?)? in [0-9]+(?:\.[0-9]+)?s"
+    r"(?: \([0-9]+:[0-5][0-9]:[0-5][0-9]\))?\Z")  # pytest adds h:mm:ss from one minute on
 
 
 def object_json(output):
