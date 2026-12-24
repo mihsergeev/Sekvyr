@@ -41,7 +41,7 @@ published release also works as a source for restoring its image digests.
 
 A stable release also gets the `<version>` and `latest` tags on the same
 promoted digests. Nothing is rebuilt, and a published version tag never moves:
-a retry only confirms it. Release candidates get no tags and are installed by
+a retry only confirms it. `latest` stays on the highest published version. Release candidates get no tags and are installed by
 digest. The **Release** workflow on a `v<version>` tag only checks the tag and
 publishes the Kubernetes agent image when the agent has the same new version.
 It refuses an agent version that another commit has already published. If the

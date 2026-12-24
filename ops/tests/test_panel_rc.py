@@ -5,10 +5,14 @@ import gzip
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import re
+import shutil
+import subprocess
 import tarfile
 from tempfile import TemporaryDirectory
+import textwrap
 import unittest
 from unittest.mock import patch
 
@@ -121,6 +125,35 @@ class WorkflowTest(unittest.TestCase):
             self.assertIn(title, (ROOT / dockerfile).read_text(encoding="utf-8"))
             self.assertIn(f"{component}", re.search(r"image: \[(.*)\]", (
                 ROOT / ".github/workflows/audit.yml").read_text(encoding="utf-8"))[1].split(", "))
+
+    @unittest.skipUnless(os.name == "posix" and shutil.which("jq") and shutil.which("bash"), "bash and jq required")
+    def test_promoting_an_older_release_again_leaves_latest_alone(self):
+        workflow = (ROOT / ".github/workflows/panel-rc.yml").read_text(encoding="utf-8")
+        script = textwrap.dedent(re.search(
+            r"- name: Tag the promoted digests of a stable release\n.*?run: \|\n(.*?)\n      - ", workflow, re.S)[1])
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "panel").mkdir()
+            (root / "tags").mkdir()
+            skopeo = root / "skopeo"
+            skopeo.write_text('''#!/bin/bash
+last="${@: -1}"; tag="$TAGS/${last##*:}"
+case "$1" in
+    inspect) [ -e "$tag" ] || { echo "manifest unknown" >&2; exit 1; }; cat "$tag";;
+    copy) cp backend-image.oci.tar "$tag";;
+    list-tags) (cd "$TAGS"; ls) | jq -Rn '{Tags: [inputs]}';;
+esac
+''')
+            skopeo.chmod(0o755)
+            for version, latest in (("1.2.9", "1.2.9"), ("1.2.10", "1.2.10"), ("1.2.9", "1.2.10")):
+                (root / "panel/backend-image.oci.tar").write_text(version)
+                digest = hashlib.sha256(version.encode()).hexdigest()
+                (root / "panel/release-manifest.json").write_text(json.dumps(
+                    {"version": version, "images": {"backend": f"registry.example.invalid/b@sha256:{digest}"}}))
+                subprocess.run(["bash", "-c", script], check=True, env={
+                    **os.environ, "PATH": f"{root}:{os.environ['PATH']}", "RUNNER_TEMP": str(root),
+                    "TAGS": str(root / "tags"), "GITHUB_STEP_SUMMARY": str(root / "summary")})
+                self.assertEqual((root / "tags/latest").read_text(), latest)
 
     def test_caddy_build_is_fixed_by_go_sum(self):
         module = (ROOT / "ops/caddy/go.mod").read_text(encoding="utf-8")
