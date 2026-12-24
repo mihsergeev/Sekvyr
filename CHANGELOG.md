@@ -4,6 +4,116 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [1.2.5] - 2026-12-24
+
+A review of the whole project: access checks, the interface, data handling,
+the agent, the host scripts and the Kubernetes operator, together with a
+refresh of dependencies and base images.
+
+### Security
+
+- Releases now include their own caddy image, `sekvyr-caddy`:
+  caddy-docker-proxy 2.13.1 with Caddy 2.11.9 and Go 1.27.5. `quickstart`
+  installs it on new servers.
+- On new installations caddy and the panel share a network of their own, so
+  other containers behind the same caddy cannot bypass the allow-list.
+- Changing the parent of an environment needs the delete right when inherited
+  keys would disappear with it.
+- A pending change cannot be approved after its author was disabled or lost
+  the role it was made with. The name of a parent environment you may not see
+  is no longer shown.
+- The backup script and the watchdog send alerts to an internal address only
+  if it is set in `.env`.
+- `quickstart` no longer passes generated secrets on a command line.
+- Agent 1.0.8 no longer accepts RSA keys shorter than 1024 bits and SHA-1
+  signatures in TLS 1.2, and removes control characters from text the panel
+  sends.
+- The Kubernetes agent image is published with build attestations for the
+  index and for each platform.
+
+### Fixed
+
+Access and API:
+
+- A malformed host in an address and unpaired Unicode surrogates return 400
+  instead of 500. Empty machine and cluster names are refused, and so is a
+  two-factor condition in a rule for machines, which could never be met.
+
+Interface:
+
+- Escape no longer discards typed text or closes a window while it saves. A
+  failed save is shown in its row and the text stays.
+- Restoring a version takes the version shown in the history. Pasted PEM keys
+  and text with Windows line ends are kept as they are. A `.env` file that is
+  not UTF-8 is refused instead of being imported with damaged characters.
+- Shown JSON values are hidden after 45 seconds like other values, and the
+  idle sign-out also works after the tab was closed.
+- The audit log is readable on a phone, focus stays inside windows, and an
+  error in one page no longer leaves an empty screen.
+
+Data:
+
+- Restoring a snapshot brings back the previous names of keys.
+- Import, copying and other bulk operations work in batches: an import of
+  3000 keys takes about 3 seconds instead of more than a minute.
+- When a name is repeated in a `.env` file, the last value wins, as in the
+  shell and Docker Compose.
+- The digest is marked as sent only after it was delivered. A rejected new
+  key no longer keeps its name taken. The health check answers within
+  3 seconds when the database does not.
+
+Agent 1.0.8:
+
+- An agent service moves to a version that another process installed, for
+  example a second instance or a manual `update`.
+- `--uninstall --unit` removes only its own instance. Two processes no longer
+  overwrite each other's configuration.
+- A panel that hangs no longer delays files, and values taken from the local
+  copy are not reported as delivered.
+- `run` and `render` use the key of the service, a carriage return in a value
+  is reported, and `--interval` is checked.
+
+Host scripts:
+
+- `quickstart` no longer overwrites a caddy it did not install and stops if
+  ports 80/443 belong to another service.
+- `quickstart` pulls the images before it changes the code or `.env`, installs
+  the latest release whose images are published, refuses images pinned by
+  digest and checks the running version.
+- An interrupted restore starts the backend again and removes the unsealed
+  dump.
+- When a new version does not start, `update.sh` prints the exact way back, on
+  a repeated run too.
+- A failed offsite copy no longer blocks an update; `backup.sh` returns 74 for
+  it.
+- Quoted database names in `.env` no longer break backup and restore.
+
+### Changed
+
+- Machines can ask `/machine/secrets` for all keys of one folder with the
+  `folder` parameter. Operator 0.1.3 uses it; without the parameter the answer
+  is the same as before.
+- nginx 1.31.11, FastAPI 0.168.4, Starlette 1.11.2 and a refreshed
+  PostgreSQL 18.7 base image. The frontend is built with Node 26.15.1,
+  Vite 8.4.5 and TypeScript 7.1.
+- A published agent version can no longer be replaced by another commit.
+
+### Upgrade notes
+
+- Migration 0030 adds an index to the audit log. It took 7.5 seconds on
+  2 million rows; the panel starts after it.
+- Agents update to 1.0.8 by themselves. A service that is already stuck on an
+  old version (a second instance on the node, or a manual `update` without
+  `--restart`) needs one restart.
+- A running caddy is not changed by the update. Move it to `sekvyr-caddy` by
+  hand: [docs/install.md](docs/install.md), "Upgrading caddy".
+- Existing installations stay in the shared `caddy` network. If other sites
+  run behind the same caddy, see "The panel in a network of its own" there.
+- An internal alert receiver must be set in `.env` (`SEKVYR_ALERT_WEBHOOK` or
+  `SEKVYR_ALERT_TELEGRAM_API`) for host alerts to reach it.
+- Scripts that call `ops/backup.sh` should treat exit code 74 as "backup
+  taken, offsite copy failed".
+
 ## [1.2.4] - 2026-12-21
 
 ### Changed
@@ -626,6 +736,7 @@ First public release.
   the panel from source by itself. The agent image for Kubernetes is built for
   amd64 and arm64.
 
+[1.2.5]: https://github.com/mihsergeev/Sekvyr/releases/tag/v1.2.5
 [1.2.4]: https://github.com/mihsergeev/Sekvyr/releases/tag/v1.2.4
 [1.2.3]: https://github.com/mihsergeev/Sekvyr/releases/tag/v1.2.3
 [1.2.2]: https://github.com/mihsergeev/Sekvyr/releases/tag/v1.2.2

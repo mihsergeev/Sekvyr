@@ -24,7 +24,7 @@ REVIEWED_ARTIFACTS = {
     "provision_sha256": "80288ba8d8d698392ad9b0cc4f3fe052ddaf7b421c0a27a3ad7712da2e92c7a2",
 }
 # Release versions of the pinned operator and backend images above.
-OPERATOR_VERSION = "0.1.2"
+OPERATOR_VERSION = "0.1.3"
 BACKEND_VERSION = "1.2.3"
 _RECEIPT_FORMAT = "sekvyr-stage8-kind-profile-v1"
 PROFILE_RECEIPT = "stage8-profile.json"

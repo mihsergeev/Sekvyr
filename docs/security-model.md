@@ -387,7 +387,7 @@ how that rule is kept. Who can attack the panel and what stops them is in the
 
 ## Not there yet
 
-- **Production HA for the operator.** Operator/chart `0.1.2` with
+- **Production HA for the operator.** Operator/chart `0.1.3` with
   `SekvyrSecret` and matching panel `1.2.0` are described in the
   [installation guide](../operator/docs/install.en.html). Its HA profile is a
   trial: production WORM storage and independent fault domains are not
