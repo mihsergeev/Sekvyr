@@ -2,14 +2,17 @@ package syncer
 
 import (
 	"context"
+	"slices"
 	"sort"
 	"time"
 
 	api "github.com/mihsergeev/Sekvyr/operator/api/v1alpha1"
 	"github.com/mihsergeev/Sekvyr/operator/internal/rollout"
 	"github.com/mihsergeev/Sekvyr/operator/internal/witness"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 func (e Engine) now() time.Time {
@@ -177,6 +180,55 @@ func (e Engine) CancelRollout(ctx context.Context, cr *api.SekvyrSecret, store *
 		return nil
 	})
 	return err
+}
+
+// withoutGuard describes a pass that may not restart anything. A restart dropped
+// before it reached every Deployment is not a success: the application still runs
+// with the previous value.
+func (e Engine) withoutGuard(ctx context.Context, cr *api.SekvyrSecret, store *api.SekvyrStore, b api.Binding, reason string) rollout.Result {
+	switch reason {
+	case "Cancelled", "RolloutInvalidated":
+		if e.restartMissing(ctx, cr, store, b) {
+			return rollout.Result{Reason: "RestartRequired"}
+		}
+		return rollout.Result{Ready: true, Reason: reason}
+	case "InitialCreate", "Ineligible":
+		return rollout.Result{Ready: true, Reason: reason}
+	}
+	return blockedRollout(reason)
+}
+
+func (e Engine) restartMissing(ctx context.Context, cr *api.SekvyrSecret, store *api.SekvyrStore, b api.Binding) bool {
+	expected := e.expected(cr, store, b)
+	_, state, err := e.state().load(ctx)
+	record, exists := state.Bindings[expected.StoreUID+"/"+expected.BindingID]
+	if err != nil || !exists || record.Rollout == nil {
+		return true
+	}
+	changed, err := time.Parse(time.RFC3339Nano, record.Rollout.Intent.LastChangeAt)
+	if err != nil {
+		return true
+	}
+	// The annotation of kubectl rollout restart has whole seconds.
+	changed = changed.Truncate(time.Second)
+	for _, ref := range record.Rollout.Intent.Deployments {
+		if slices.Contains(record.Rollout.Applied, ref) {
+			continue
+		}
+		var d appsv1.Deployment
+		err := e.Reader.Get(ctx, types.NamespacedName{Namespace: e.Config.Namespace, Name: ref.Name}, &d)
+		if apierrors.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return true
+		}
+		restarted, err := time.Parse(time.RFC3339, d.Spec.Template.Annotations["kubectl.kubernetes.io/restartedAt"])
+		if d.CreationTimestamp.Time.Before(changed) && (err != nil || restarted.Before(changed)) {
+			return true
+		}
+	}
+	return false
 }
 
 // matchesUnresolvedIntent checks whether the public marker can be repaired

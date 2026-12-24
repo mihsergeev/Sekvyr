@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	api "github.com/mihsergeev/Sekvyr/operator/api/v1alpha1"
 	"github.com/mihsergeev/Sekvyr/operator/internal/e2e2"
 	"github.com/mihsergeev/Sekvyr/operator/internal/installation"
 	"github.com/mihsergeev/Sekvyr/operator/internal/rollout"
@@ -20,6 +21,7 @@ import (
 
 const StateKey = "state.json"
 const stateLimit = 512 << 10
+const maxBindings = 64
 
 type Error struct {
 	Reason string
@@ -122,7 +124,7 @@ func (s stateStore) load(ctx context.Context) (*corev1.Secret, State, error) {
 	if !s.acceptsSecret(&secret) {
 		return nil, state, fail("StateReplaced")
 	}
-	if strict(secret.Data[StateKey], &state, stateLimit) != nil || state.Version != 1 || state.InstallationID != s.cfg.InstallationID || state.BootstrapGeneration != s.cfg.BootstrapGeneration || state.TrustBundleUID != s.cfg.TrustBundleSecret.UID || state.NodeFingerprint != s.fingerprint || state.Bindings == nil || len(state.Bindings) > 64 {
+	if strict(secret.Data[StateKey], &state, stateLimit) != nil || state.Version != 1 || state.InstallationID != s.cfg.InstallationID || state.BootstrapGeneration != s.cfg.BootstrapGeneration || state.TrustBundleUID != s.cfg.TrustBundleSecret.UID || state.NodeFingerprint != s.fingerprint || state.Bindings == nil || len(state.Bindings) > maxBindings {
 		return nil, state, fail("StateInvalid")
 	}
 	if state.Recovery != nil {
@@ -216,7 +218,7 @@ func (s stateStore) update(ctx context.Context, key string, expected Record, bef
 			return Record{}, fail("OwnershipConflict")
 		}
 		if !exists {
-			if len(state.Bindings) >= 64 {
+			if len(state.Bindings) >= maxBindings && !s.dropAbandoned(ctx, &state) {
 				return Record{}, fail("StateCapacity")
 			}
 			record = expected
@@ -254,6 +256,35 @@ func (s stateStore) update(ctx context.Context, key string, expected Record, bef
 		}
 	}
 	return Record{}, fail("StateConflict")
+}
+
+// dropAbandoned makes room for a new binding in a full state. It forgets the
+// bindings of Stores that no longer exist: a Store UID never comes back. A Plain
+// binding removed from an existing Store is forgotten too. An E2E2 one is kept,
+// because its record is the floor against a rollback if the binding returns.
+func (s stateStore) dropAbandoned(ctx context.Context, state *State) bool {
+	if s.cfg.HA != nil {
+		return false
+	}
+	var stores api.SekvyrStoreList
+	if s.reader.List(ctx, &stores, client.InNamespace(s.cfg.Namespace)) != nil {
+		return false
+	}
+	live := map[string]map[string]bool{}
+	for _, store := range stores.Items {
+		ids := map[string]bool{}
+		for _, b := range store.Spec.Bindings {
+			ids[b.ID] = true
+		}
+		live[string(store.UID)] = ids
+	}
+	for key, r := range state.Bindings {
+		ids, exists := live[r.StoreUID]
+		if !exists || r.Mode == "Plain" && !ids[r.BindingID] {
+			delete(state.Bindings, key)
+		}
+	}
+	return len(state.Bindings) < maxBindings
 }
 
 func (s stateStore) confirm(ctx context.Context, key string, expected Record, head witness.Head, targetUID string) error {

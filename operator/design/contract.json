@@ -93,7 +93,7 @@
       "atomically write changed data, opaque revision, accepted checkpoint and eligible rollout intent",
       "converge rollout only under mode-specific freshness gate; status distinguishes failures"
     ],
-    "ownership": "registry binds CR UID + Store UID + binding ID + target UID; labels alone never authorize takeover",
+    "ownership": "registry binds CR UID + Store UID + binding ID + target UID; labels alone never authorize takeover. Outside HA the record passes to a CR recreated under the same name for the same Store UID, binding and target, after the old target of a Delete binding is gone",
     "ambiguousCreate": "a running process finishes the UID record even during shutdown or a short API failure; crash between creating target and recording target UID -> StateAmbiguous and explicit admin recovery; no blind adoption",
     "retention": "Retain default; no ownerReference when Retain; Delete ownerReference only to same-namespace exact CR UID",
     "sourceDeletion": "e2e2 deletion must be in a full signed witness-committed snapshot; unsigned filtering/404 is never a deletion command. All/Keys selection semantics remain after full verification.",

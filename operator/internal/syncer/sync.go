@@ -146,6 +146,46 @@ func (e Engine) target(ctx context.Context, record Record) (*corev1.Secret, erro
 	return &secret, nil
 }
 
+// Adopt passes the protected record of a deleted SekvyrSecret to the one created
+// again under the same name for the same binding. The new UID is live, so the old
+// object is gone; the binding still names this resource, and the accepted head
+// stays. The target must be the recorded one or absent. With Delete, the garbage
+// collector removes the old target first. HA keeps its signed recovery instead.
+func (e Engine) Adopt(ctx context.Context, cr *api.SekvyrSecret, store *api.SekvyrStore, b api.Binding, revalidate func(context.Context) error) error {
+	if e.Config.HA != nil {
+		return nil
+	}
+	expected := e.expected(cr, store, b)
+	key := expected.StoreUID + "/" + expected.BindingID
+	_, state, err := e.state().load(ctx)
+	if err != nil {
+		return err
+	}
+	record, exists := state.Bindings[key]
+	previous := expected
+	previous.CRUID = record.CRUID
+	if !exists || record.CRUID == expected.CRUID || !sameIdentity(record, previous) {
+		return nil
+	}
+	var target corev1.Secret
+	err = e.Reader.Get(ctx, types.NamespacedName{Namespace: e.Config.Namespace, Name: record.TargetName}, &target)
+	if err != nil && !apierrors.IsNotFound(err) {
+		return fail("TargetUnavailable")
+	}
+	gone := err != nil
+	if !gone && (policy(b) == "Delete" || string(target.UID) != record.TargetUID) {
+		return nil
+	}
+	_, err = e.state().update(ctx, key, previous, revalidate, func(r *Record) error {
+		r.CRUID = expected.CRUID
+		if gone {
+			r.TargetUID, r.Rollout = "", nil
+		}
+		return nil
+	})
+	return err
+}
+
 // Preflight reads ownership before any external fetch. No target is adopted by
 // labels or checkpoint annotations. State is precreated and UID-pinned.
 func (e Engine) Preflight(ctx context.Context, cr *api.SekvyrSecret, store *api.SekvyrStore, b api.Binding) (*witness.Head, error) {

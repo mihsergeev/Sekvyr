@@ -46,7 +46,7 @@
     "terminalDenial": "Explicit fixed AccessDenied/AuthenticationDenied/ScopeDenied invalidates the matching protected pending authorization; stale cancellation cannot cancel a newer context",
     "suspendOrDelete": "No source fetch or workload patch. The next context must match before any pending rollout can execute"
   },
-  "status": "DataCurrent describes verified Secret synchronization; RolloutReady independently describes requested rollout authorization/progress. Ready requires both when rollout is requested",
+  "status": "DataCurrent describes verified Secret synchronization; RolloutReady independently describes requested rollout authorization/progress. Ready requires both when rollout is requested. A pending restart that was cancelled or invalidated stays RestartRequired until every requested Deployment is restarted",
   "rbac": "Only when enabled: apps/deployments get and patch with exact resourceNames. No Deployment update/list/watch, scale or Pod-delete grants",
   "coexistence": "Choose one controller to restart a given application for this Secret. Existing external reloaders can independently cause extra restarts; the operator does not change their configuration. The E2E fixture explicitly opts out of Stakater Reloader only on its own Deployment",
   "limitations": [

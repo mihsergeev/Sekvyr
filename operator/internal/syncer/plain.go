@@ -144,6 +144,9 @@ func (r *Runtime) syncPlain(ctx context.Context, cr *api.SekvyrSecret, store *ap
 	}
 	policy := rollout.Policy{Enabled: r.EnableRollout && r.Config.RolloutEnabled, AllowedDeployments: r.Config.AllowedDeployments}
 	engine := Engine{Config: r.Config, Reader: r.Reader, Writer: r.Writer, NodeFingerprint: metadata.NodeFingerprint, RolloutPolicy: policy}
+	if err = engine.Adopt(ctx, cr, store, b, revalidate); err != nil {
+		return Result{}, err
+	}
 	if _, err = engine.Preflight(ctx, cr, store, b); err != nil {
 		return Result{}, err
 	}
@@ -198,10 +201,8 @@ func (r *Runtime) syncPlain(ctx context.Context, cr *api.SekvyrSecret, store *ap
 		switch {
 		case !policy.Enabled:
 			progress = rollout.Result{Reason: "InstallationDisabled"}
-		case result.RolloutReason == "InitialCreate" || result.RolloutReason == "Ineligible" || result.RolloutReason == "Cancelled" || result.RolloutReason == "RolloutInvalidated":
-			progress = rollout.Result{Ready: true, Reason: result.RolloutReason}
 		case result.RolloutGuard == nil:
-			progress = blockedRollout(result.RolloutReason)
+			progress = engine.withoutGuard(ctx, cr, store, b, result.RolloutReason)
 		default:
 			progress = (rollout.Runner{Reader: r.Reader, Writer: r.Writer}).Reconcile(ctx, rollout.Request{
 				Policy: policy, CR: cr, Store: store, Binding: b, BootstrapGeneration: r.Config.BootstrapGeneration,
