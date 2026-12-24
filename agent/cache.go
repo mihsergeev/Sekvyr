@@ -28,6 +28,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -42,15 +43,49 @@ type cached struct {
 	Values      []value `json:"values"`
 }
 
-// cacheDir - где лежат копии: там же, где ключ ноды.
+// cacheDir - где лежат копии: там же, где ключ ноды. Исключение - sekvyr run
+// в юните приложения с ProtectSystem=strict: ключ он читает из каталога службы,
+// а записать туда не может, и копия с отметкой e2e идут в каталог приложения.
 func cacheDir(cfg *Config) string {
 	if path := os.Getenv("SEKVYR_NODE_KEY"); path != "" && os.Getenv("STATE_DIRECTORY") == "" {
 		return filepath.Dir(path)
 	}
 	if dir := stateDir(); dir != "" {
+		if own := os.Getenv("STATE_DIRECTORY"); own != "" && own != dir && !writable(dir) {
+			return own
+		}
 		return dir
 	}
 	return filepath.Dir(cfg.path)
+}
+
+// serviceFile - тот же файл в каталоге службы, если свой лежит отдельно: для
+// окружений из списка службы копия и отметка там уже есть.
+func serviceFile(cfg *Config, path string) string {
+	if os.Getenv("SEKVYR_NODE_KEY") != "" {
+		return path
+	}
+	if dir := stateDir(); dir != "" {
+		return filepath.Join(dir, filepath.Base(path))
+	}
+	return path
+}
+
+// fresher - a есть, и она свежее b (или b нет вовсе).
+func fresher(a, b string) bool {
+	first, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	second, err := os.Stat(b)
+	return err != nil || first.ModTime().After(second.ModTime())
+}
+
+// writable - переменная ради тестов: root пишет в любой каталог, кроме
+// смонтированного только для чтения.
+var writable = func(dir string) bool {
+	const wOK = 2
+	return syscall.Access(dir, wOK) == nil
 }
 
 // cacheScope is shared by the filename and the AEAD. Two agents may share a
@@ -121,7 +156,11 @@ func removeCache(cfg *Config) {
 // отдала бы панель, - вызывающему не нужно знать, откуда значения.
 func loadCache(cfg *Config) (*secretsResponse, string, error) {
 	// Older cache formats cannot prove which panel or machine issued them.
-	raw, err := os.ReadFile(cachePath(cfg))
+	path := cachePath(cfg)
+	if service := serviceFile(cfg, path); service != path && fresher(service, path) {
+		path = service
+	}
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, "", err
 	}

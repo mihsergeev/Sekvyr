@@ -43,6 +43,10 @@ const sealedPrefix = "e2e1:"
 // разойдутся - обертка не раскроется, и понять почему будет нечем.
 const wrapInfo = "sekvyr-e2e-machine-v1"
 
+// Известная строка под ключом проекта, по которой браузер проверяет пароль.
+// Лежит она в панели и запечатана тем же ключом, что и значения.
+const verifierText = "sekvyr-e2e-v1"
+
 // projectKey - то, что панель присылает вместе со значениями e2e-проекта.
 type projectKey struct {
 	Nonce           string `json:"nonce"`
@@ -223,6 +227,11 @@ func openSealed(key []byte, sealed string) (string, error) {
 	if err != nil {
 		return "", errors.New(tr("значение не раскрывается: не тот ключ проекта", "a value does not open: wrong project key"))
 	}
+	// Захваченная панель может прислать проверочную строку вместо любого
+	// значения: она раскрывается ключом проекта, а текст её известен всем.
+	if string(plain) == verifierText {
+		return "", errors.New(tr("вместо значения пришла проверочная строка проекта", "the check string of the project arrived instead of a value"))
+	}
 	return string(plain), nil
 }
 
@@ -282,8 +291,22 @@ func keyPrint(key []byte) string {
 func checkE2E(cfg *Config, key string) error {
 	marker := e2eMarker(cfg)
 	known, seen := diskless[marker]
+	if _, err := os.Lstat(marker); errors.Is(err, os.ErrNotExist) {
+		if service := serviceFile(cfg, marker); exists(service) {
+			marker = service
+		}
+	}
 	if raw, err := os.ReadFile(marker); err == nil {
 		known, seen = strings.TrimSpace(string(raw)), true
+	} else if _, there := os.Lstat(marker); there == nil {
+		// Отметка есть, но не читается: считать проект новым нельзя, иначе
+		// открытый ответ или чужой ключ прошли бы молча. Закрытый каталог
+		// (sekvyr run не от root) сюда не попадает: есть ли в нем отметка,
+		// узнать нельзя, а обычный проект должен работать.
+		return fmt.Errorf(tr(
+			"отметка проекта %s не читается, значения не применены: %w",
+			"the mark of project %s cannot be read, the values were not applied: %w"),
+			cfg.Project, err)
 	}
 	switch {
 	case key == "" && seen:

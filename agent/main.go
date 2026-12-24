@@ -111,6 +111,8 @@ type round struct {
 	// Панель в этом круге не ответила: приложениям, у которых есть копия
 	// значений, она отдается сразу.
 	down error
+	// Сколько запросов значений подряд остались без ответа.
+	missed int
 }
 
 // tokenReuse - сколько токен служит в пределах круга. Сам он живет дольше, но
@@ -395,6 +397,8 @@ func plainText(s string) string {
 type panelError struct {
 	code int
 	text string
+	// В ответе нет detail панели: 404 или 400 отдал прокси перед ней.
+	foreign bool
 }
 
 func (e *panelError) Error() string { return e.text }
@@ -402,7 +406,9 @@ func (e *panelError) Error() string { return e.text }
 // netError - панель не ответила вовсе: сеть, перезапуск, обрыв посреди ответа.
 type netError struct{ err error }
 
-func (e *netError) Error() string { return e.err.Error() }
+// Имена из чужого сертификата попадают в текст ошибки как есть, вместе с
+// переводами строк и управляющими символами терминала.
+func (e *netError) Error() string { return plainText(e.err.Error()) }
 func (e *netError) Unwrap() error { return e.err }
 
 // maxBody - больше этого ответ панели не читается. Сотня ключей по 200 000
@@ -443,7 +449,7 @@ func do(req *http.Request, out any) error {
 	if res.StatusCode >= 400 {
 		// A refusal is authoritative as soon as the status arrives. A proxy
 		// can interrupt its body; that does not make denied values usable.
-		detail := http.StatusText(res.StatusCode)
+		detail, foreign := http.StatusText(res.StatusCode), false
 		if err == nil && len(raw) <= maxBody {
 			detail = ""
 			// Панель отвечает {"detail": "..."}: показываем сам текст, а агенту,
@@ -451,7 +457,8 @@ func do(req *http.Request, out any) error {
 			var body struct {
 				Detail any `json:"detail"`
 			}
-			if json.Unmarshal(raw, &body) == nil {
+			foreign = json.Unmarshal(raw, &body) != nil || body.Detail == nil
+			if !foreign {
 				if text, ok := body.Detail.(string); ok {
 					detail = plainText(apiError(text))
 				}
@@ -461,8 +468,9 @@ func do(req *http.Request, out any) error {
 			}
 		}
 		return &panelError{
-			code: res.StatusCode,
-			text: fmt.Sprintf(tr("панель ответила %d: %s", "the panel answered %d: %s"), res.StatusCode, detail),
+			code:    res.StatusCode,
+			text:    fmt.Sprintf(tr("панель ответила %d: %s", "the panel answered %d: %s"), res.StatusCode, detail),
+			foreign: foreign,
 		}
 	}
 	if err != nil {
@@ -493,7 +501,15 @@ func unreachable(err error) bool {
 		// 429 панель отдает на вход машины только после серии отказов этой
 		// машине (отозвана, выключена, не с того адреса): копия значений ей не
 		// положена так же, как при 403.
-		return refused.code >= 500 || refused.code == http.StatusRequestTimeout
+		switch refused.code {
+		case http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests:
+			return false
+		case http.StatusRequestTimeout:
+			return true
+		}
+		// Прокси без панели за ним отвечает голым 404: окружение никуда не
+		// делось, и копия сделана ровно на этот случай.
+		return refused.code >= 500 || refused.code >= 400 && refused.foreign
 	}
 	return false
 }
@@ -551,6 +567,17 @@ func fetch(cfg *Config) (*secretsResponse, error) {
 	}
 	var res secretsResponse
 	err = get(cfg.context(), cfg.URL+"/api/v1/machine/secrets?"+query.Encode(), access, &res)
+	if r := cfg.round; r != nil {
+		// Вход панель отдает, а значения висят. С первого раза панель лежачей не
+		// считаем: одно приложение, чей ответ не доходит никогда, оставило бы
+		// соседей без новых значений.
+		var gone *netError
+		if !errors.As(err, &gone) {
+			r.missed = 0
+		} else if r.missed++; r.missed > 1 {
+			r.down = err
+		}
+	}
 	if cfg.round != nil && err != nil {
 		// Токен этого круга могли отозвать, а сеть - пропасть: следующий
 		// запрос берет новый и заодно узнает, жива ли панель.
@@ -2077,7 +2104,7 @@ func applyUpdate(cfg *Config, m *manifest) error {
 	}
 	res, err := client.Do(req)
 	if err != nil {
-		return err
+		return &netError{err}
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
@@ -2108,17 +2135,17 @@ func applyUpdate(cfg *Config, m *manifest) error {
 }
 
 func installUpdate(path string, running os.FileInfo, blob []byte) error {
-	current, err := os.Open(path)
+	// Processes running the same binary take turns. After an update, an older
+	// process cannot replace the installed version using a version comparison
+	// it made against its own executable. The lock is a private file next to
+	// the binary: the binary itself is readable by everyone, so any local user
+	// could hold a lock on it and stop the agent.
+	unlock, err := lockConfig(path)
 	if err != nil {
 		return err
 	}
-	defer current.Close()
-	// Processes running the same binary serialize on its inode. After an
-	// update, an older process cannot replace the installed version using
-	// a version comparison it made against its own executable.
-	if err := syscall.Flock(int(current.Fd()), syscall.LOCK_EX); err != nil {
-		return err
-	}
+	defer unlock()
+	defer os.Remove(lockPath(path))
 	installed, err := os.Stat(path)
 	if err != nil {
 		return err

@@ -52,8 +52,8 @@ func lockConfig(config string) (func(), error) {
 			return func() {}, nil
 		}
 		if time.Now().After(deadline) {
-			return nil, fmt.Errorf(tr("конфиг %s занят другим процессом sekvyr, повторите позже",
-				"config %s is in use by another sekvyr process, try again later"), config)
+			return nil, fmt.Errorf(tr("файл %s занят другим процессом sekvyr, повторите позже",
+				"%s is in use by another sekvyr process, try again later"), config)
 		}
 	}
 }
