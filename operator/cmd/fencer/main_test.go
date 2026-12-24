@@ -5,9 +5,12 @@ import (
 	"context"
 	"encoding/pem"
 	"errors"
+	"net"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mihsergeev/Sekvyr/operator/internal/fencing"
 	"github.com/mihsergeev/Sekvyr/operator/internal/installation"
@@ -73,5 +76,77 @@ func TestGatewayCARequiresPinnedImmutableConfigMap(t *testing.T) {
 				t.Fatal("unexpected ConfigMap accepted as the gateway CA", err)
 			}
 		})
+	}
+}
+
+// A long journal replay must not look like a dead process: the liveness probe
+// would kill it, and the next process would start the same replay again.
+func TestServeAnswersTheProcessProbeDuringTheFirstValidation(t *testing.T) {
+	start := func(validate func(context.Context) error) (string, context.CancelFunc, chan error) {
+		t.Helper()
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		startup := fencing.NewStartup(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+		server := &http.Server{Handler: startup}
+		ctx, stop := context.WithCancel(context.Background())
+		t.Cleanup(stop)
+		done := make(chan error, 1)
+		go func() {
+			done <- serve(ctx, server, startup, validate, func() error { return server.Serve(listener) })
+		}()
+		return "http://" + listener.Addr().String(), stop, done
+	}
+	status := func(url string) int {
+		response, err := http.Get(url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = response.Body.Close()
+		return response.StatusCode
+	}
+	finished := func(done chan error) error {
+		t.Helper()
+		select {
+		case err := <-done:
+			return err
+		case <-time.After(10 * time.Second):
+			t.Fatal("the fencer did not stop")
+			return nil
+		}
+	}
+
+	release := make(chan struct{})
+	origin, stop, done := start(func(ctx context.Context) error {
+		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) < time.Minute {
+			return errors.New("the first validation has too little time")
+		}
+		<-release
+		return nil
+	})
+	if status(origin+"/healthz") != http.StatusOK || status(origin+"/readyz") != http.StatusServiceUnavailable {
+		t.Fatal("unexpected probes during the first validation")
+	}
+	close(release)
+	for wait := time.Now().Add(10 * time.Second); status(origin+"/readyz") != http.StatusOK; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(wait) {
+			t.Fatal("not ready after the validation")
+		}
+	}
+	stop()
+	if err := finished(done); err != nil {
+		t.Fatal(err)
+	}
+
+	_, _, done = start(func(context.Context) error { return &fencing.Error{Reason: "MaterialReplaced"} })
+	if err := finished(done); err == nil || err.Error() != "fencer: MaterialReplaced" {
+		t.Fatal("a failed validation must end the process", err)
+	}
+
+	_, stop, done = start(func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() })
+	stop()
+	if err := finished(done); err != nil {
+		t.Fatal(err)
 	}
 }

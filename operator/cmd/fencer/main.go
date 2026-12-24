@@ -119,24 +119,52 @@ func run(args []string) error {
 	defer storageClient.Close()
 	service := &fencing.Service{Config: config, Journal: ledger, Reader: direct, Writer: direct, SigningKey: key,
 		Auth: fencing.TokenAuthenticator{Client: kubeClient, Reader: direct}}
-	err = service.Validate(initial)
 	cancel()
-	if err != nil {
-		return bootstrapFailure(err)
-	}
-	server := &http.Server{Addr: *listen, Handler: fencing.Handler(service), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second,
+	startup := fencing.NewStartup(fencing.Handler(service))
+	server := &http.Server{Addr: *listen, Handler: startup, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second,
 		WriteTimeout: 35 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10,
 		TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12}, ErrorLog: log.New(io.Discard, "", 0)}
+	return serve(ctx, server, startup, service.Validate, func() error { return server.ListenAndServeTLS(*certFile, *tlsKeyFile) })
+}
+
+// startupTimeout bounds the first validation. It replays the whole journal: a
+// long one takes more than half a minute with the default CPU limit.
+const startupTimeout = 5 * time.Minute
+
+// serve listens before the first validation, because the liveness probe must get
+// an answer meanwhile. A failed validation still ends the process.
+func serve(ctx context.Context, server *http.Server, startup *fencing.Startup, validate func(context.Context) error, listen func() error) error {
+	stopped := make(chan error, 1)
+	go func() { stopped <- listen() }()
 	go func() {
 		<-ctx.Done()
 		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = server.Shutdown(shutdown)
 	}()
-	if err = server.ListenAndServeTLS(*certFile, *tlsKeyFile); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		return errors.New("fencer: HTTPSStopped")
+	first, cancel := context.WithTimeout(ctx, startupTimeout)
+	defer cancel()
+	validated := make(chan error, 1)
+	go func() { validated <- validate(first) }()
+	for {
+		select {
+		case err := <-validated:
+			if err != nil {
+				_ = server.Close()
+				if ctx.Err() != nil {
+					return nil
+				}
+				return bootstrapFailure(err)
+			}
+			startup.Open()
+			validated = nil
+		case err := <-stopped:
+			if err != nil && !errors.Is(err, http.ErrServerClosed) {
+				return errors.New("fencer: HTTPSStopped")
+			}
+			return nil
+		}
 	}
-	return nil
 }
 
 func gatewayCABytes(ctx context.Context, reader client.Reader, config fencing.Config) ([]byte, error) {
