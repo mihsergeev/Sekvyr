@@ -3,6 +3,7 @@ package e2e2
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -84,5 +85,41 @@ func TestCanonicalCountersAndBinary(t *testing.T) {
 	}
 	if raw, err := DecodeBase64("AA", 1); err != nil || !bytes.Equal(raw, []byte{0}) {
 		t.Fatal("canonical base64url refused")
+	}
+}
+
+func TestEmitStringMatchesPerRuneEncoding(t *testing.T) {
+	slow := func(value string) string {
+		out := `"`
+		for _, r := range value {
+			switch {
+			case r == '"' || r == '\\':
+				out += `\` + string(r)
+			case r == '\b':
+				out += `\b`
+			case r == '\t':
+				out += `\t`
+			case r == '\n':
+				out += `\n`
+			case r == '\f':
+				out += `\f`
+			case r == '\r':
+				out += `\r`
+			case r < 0x20:
+				out += fmt.Sprintf(`\u%04x`, r)
+			default:
+				out += string(r)
+			}
+		}
+		return out + `"`
+	}
+	values := []string{"", "plain-ASCII_09", "\x7f", "\u00e9", "\U0001f600", "\u2028", "bad\xffbyte"}
+	for r := rune(0); r < 0x100; r++ {
+		values = append(values, string(r), "ab"+string(r), string(r)+"ab", "ab"+string(r)+"cd\"\u044f\n")
+	}
+	for _, value := range values {
+		if got := string(emitString(nil, value)); got != slow(value) {
+			t.Fatalf("%q: got %s want %s", value, got, slow(value))
+		}
 	}
 }

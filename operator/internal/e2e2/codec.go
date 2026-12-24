@@ -395,7 +395,13 @@ func emit(out []byte, value any) []byte {
 func emitString(out []byte, value string) []byte {
 	const digits = "0123456789abcdef"
 	out = append(out, '"')
-	for _, r := range value {
+	// Most strings are Base64 or identifiers and are copied as they are.
+	plain := 0
+	for plain < len(value) && value[plain] >= 0x20 && value[plain] < utf8.RuneSelf && value[plain] != '"' && value[plain] != '\\' {
+		plain++
+	}
+	out = append(out, value[:plain]...)
+	for _, r := range value[plain:] {
 		switch r {
 		case '"', '\\':
 			out = append(out, '\\', byte(r))
