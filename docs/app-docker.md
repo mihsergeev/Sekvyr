@@ -18,7 +18,8 @@ panel  --HTTPS-->  agent on the server  -->  /run/sekvyr/shop.env  -->  docker c
 ```
 
 The values file lives in `tmpfs` (`/run`): it survives agent restarts and
-updates, but not a reboot or a stop of the service. The only copy on disk is the
+updates, but not a reboot or a stop of the service. With several agents on the
+server the files survive a stop: the directory is shared. The only copy on disk is the
 agent's own, encrypted with the node key (see below). The agent asks the panel
 once a minute.
 

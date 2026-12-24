@@ -114,6 +114,24 @@ while [ $# -gt 0 ]; do
     esac
 done
 
+# Файлы значений, их копии и отметки убирает сам агент.
+forget_apps() {
+    [ -n "$OWN_BIN" ] && [ -x "$OWN_BIN" ] || return 0
+    "$OWN_BIN" ls --config "$CONFIG" 2>/dev/null | while read -r app _; do
+        case "$app" in
+            */*) "$OWN_BIN" rm --config "$CONFIG" "$app" </dev/null >/dev/null 2>&1 || true ;;
+        esac
+    done
+}
+
+# /run/sekvyr у экземпляров общий, а systemd удаляет его при остановке любого,
+# у кого Preserve не yes.
+keep_runtime() {
+    grep -q '^RuntimeDirectoryPreserve=restart$' "$1" || return 0
+    sed -i 's/^RuntimeDirectoryPreserve=restart$/RuntimeDirectoryPreserve=yes/' "$1"
+    systemctl daemon-reload >/dev/null 2>&1 || true
+}
+
 # Снятие агента. Учетку машины в панели скрипт не трогает: машинный контур
 # нарочно не умеет ничего удалять. Ее удаляют в панели, и до этого секрет
 # машины, если его копия где-то осталась, продолжает действовать.
@@ -131,13 +149,15 @@ if [ -n "$UNINSTALL" ]; then
         [ -f "$file" ] && [ "$file" != "$OWN_UNIT" ] || continue
         if grep -q '^ExecStart=[^ ]*/sekvyr agent' "$file"; then OTHERS="$OTHERS $file"; fi
     done
-    if [ -n "$OTHERS" ] && [ -z "$CONFIG_SET" ]; then
-        # Конфиг экземпляра знает его юнит. Без юнита не угадываем: умолчание -
-        # конфиг основного агента.
-        CONFIG=""
+    if [ -z "$CONFIG_SET" ]; then
+        # Конфиг экземпляра знает его юнит: он мог стоять не в /etc/sekvyr. Без
+        # юнита при других экземплярах не угадываем: умолчание - конфиг
+        # основного агента.
+        UNIT_CONFIG=""
         if [ -f "$OWN_UNIT" ]; then
-            CONFIG="$(sed -n 's/^ExecStart=.* --config \([^ ]*\).*/\1/p' "$OWN_UNIT" | head -n 1)"
+            UNIT_CONFIG="$(sed -n 's/^ExecStart=.* --config \([^ ]*\).*/\1/p' "$OWN_UNIT" | head -n 1)"
         fi
+        if [ -n "$OTHERS" ] || [ -n "$UNIT_CONFIG" ]; then CONFIG="$UNIT_CONFIG"; fi
     fi
     # Файл юнита читаем до удаления: по нему находится бинарь.
     OWN_BIN=""
@@ -145,6 +165,9 @@ if [ -n "$UNINSTALL" ]; then
         OWN_BIN="$(sed -n 's/^ExecStart=\([^ ]*\) agent.*/\1/p' "$OWN_UNIT" | head -n 1)"
     fi
     if command -v systemctl >/dev/null 2>&1; then
+        # Остановка удалила бы общий /run/sekvyr, и остальные до перезапуска не
+        # смогли бы писать файлы.
+        if [ -n "$OTHERS" ] && [ -f "$OWN_UNIT" ]; then keep_runtime "$OWN_UNIT"; fi
         systemctl disable --now "$UNIT" >/dev/null 2>&1 || true
         rm -f "/etc/systemd/system/$UNIT.service"
         rm -rf "/etc/systemd/system/$UNIT.service.d"
@@ -158,26 +181,21 @@ if [ -n "$UNINSTALL" ]; then
             if [ -z "$CONFIG" ] || grep -qF -- " --config $CONFIG " "$file"; then SHARED=1; fi
         done
         if [ -z "$SHARED" ] && [ -f "$CONFIG" ]; then
-            # Файлы значений, их копии и отметки убирает сам агент.
-            if [ -n "$OWN_BIN" ] && [ -x "$OWN_BIN" ]; then
-                "$OWN_BIN" ls --config "$CONFIG" 2>/dev/null | while read -r app _; do
-                    case "$app" in
-                        */*) "$OWN_BIN" rm --config "$CONFIG" "$app" </dev/null >/dev/null 2>&1 || true ;;
-                    esac
-                done
-            fi
+            forget_apps
             rm -f "$CONFIG" "$CONFIG.lock"
         fi
         msg "sekvyr: экземпляр $UNIT снят. На сервере остались другие:$OTHERS - бинарь, ключ ноды и учетка машины в панели нужны им и не тронуты." \
             "sekvyr: the instance $UNIT is removed. Others remain on this server:$OTHERS - they need the binary, the node key and the machine identity in the panel, which were left alone."
         exit 0
     fi
+    # Файлы, заданные через --out или sekvyr add -o, лежат где угодно.
+    if [ -f "$CONFIG" ]; then forget_apps; fi
     # Удаляем только свои файлы, а каталог - если он после этого пуст: --dir
     # мог указать на общий каталог (/usr/local/bin, /opt), и rm -rf стер бы в
     # нем все чужое.
     for dir in "${BIN_DIR:-/opt/sekvyr-agent}" /opt/sekvyr-agent /lib65/sekvyr; do
         if [ -f "$dir/sekvyr" ]; then
-            rm -f "$dir/sekvyr" "$dir/sekvyr.new"
+            rm -f "$dir/sekvyr" "$dir/sekvyr.new" "$dir/sekvyr.lock"
             rmdir "$dir" 2>/dev/null || true
         fi
     done
@@ -492,13 +510,19 @@ if [ -n "$UNIT" ]; then
         fi
     fi
     # Второй экземпляр: перезапуск после самообновления - свой, а общий
-    # /run/sekvyr при его остановке не удаляется у основного агента.
+    # /run/sekvyr при остановке одного не удаляется у остальных.
     UNIT_RESTART=""
     UNIT_PRESERVE="restart"
     if [ "$UNIT" != "sekvyr-agent" ]; then
         UNIT_RESTART=" --restart-unit $UNIT"
         UNIT_PRESERVE="yes"
     fi
+    for file in /etc/systemd/system/*.service; do
+        [ -f "$file" ] && [ "$file" != "$OLD_UNIT" ] || continue
+        grep -q '^ExecStart=[^ ]*/sekvyr agent' "$file" || continue
+        UNIT_PRESERVE="yes"
+        keep_runtime "$file"
+    done
     # Флаги -o и --on-change у службы нужны только старому режиму с одним
     # файлом: в режиме списка команда живет в конфиге (sekvyr add). systemd сам
     # раскрывает в ExecStart $, % и обратный слеш (\n для него перенос строки
@@ -543,12 +567,12 @@ $OUT"
 $APP_FILES
 APPFILES
     if [ "$OUT_LANG" = ru ]; then
-        C_TMPFS="# Файл с секретами живет в tmpfs: переживает перезапуск агента, в том числе обновление, но не остановку службы и не перезагрузку."
+        C_TMPFS="# Файл с секретами живет в tmpfs: переживает перезапуск агента, в том числе обновление, но не перезагрузку и не остановку службы (если агентов несколько, остановку переживает)."
         C_STATE="# Ключ ноды и копия значений: /etc здесь только на чтение, состояние в /var/lib/sekvyr."
         C_RW="# Писать агент может только в свои каталоги: файл со значениями, себя (обновление) и конфиг. Команда после изменения работает в тех же рамках."
         C_HOME="# Домашние каталоги только на чтение: команде после изменения нужны плагин docker compose и вход в реестр из /root/.docker."
     else
-        C_TMPFS="# The secrets file lives in tmpfs: it survives agent restarts, updates included, but not a stop of the service or a reboot."
+        C_TMPFS="# The secrets file lives in tmpfs: it survives agent restarts, updates included, but not a reboot or a stop of the service (with several agents it survives a stop)."
         C_STATE="# The node key and the copy of values: /etc is read-only here, state lives in /var/lib/sekvyr."
         C_RW="# The agent writes only to its own directories: the values file, itself (updates) and its config. The command after a change runs within the same limits."
         C_HOME="# Home directories are read-only: the command after a change needs the docker compose plugin and the registry login from /root/.docker."

@@ -21,6 +21,7 @@ fake_agent() {
     cat > "$1" <<EOF
 #!/bin/sh
 echo "$2 \$*" >> "$LOG"
+if [ "\${1:-}" = ls ]; then printf '%s\n' "\${FAKE_LS:-}"; exit 0; fi
 if [ "\${1:-}" = update ]; then exit "\${FAKE_UPDATE_RC:-0}"; fi
 if [ "\${1:-}" = enroll ]; then
     while [ \$# -gt 0 ]; do
@@ -261,6 +262,44 @@ rooted "uninstall the only agent" 0 --uninstall
 for dir in etc/sekvyr var/lib/sekvyr run/sekvyr opt/sekvyr-agent; do
     [ ! -e "$ROOT/$dir" ] || fail "uninstall the only agent: $dir is still there"
 done
+
+# Конфиг не в /etc/sekvyr и файл значений в чужом каталоге: путь к конфигу
+# берется из юнита, файлы убирает сам агент.
+two_instances
+rm -f "$UNITS/sekvyr-second.service"
+mkdir -p "$ROOT/srv/x"
+mv "$ROOT/etc/sekvyr/agent.json" "$ROOT/srv/x/agent.json"
+printf '[Service]\nExecStart=%s agent --config %s --interval 60s\n' \
+    "$ROOT/opt/sekvyr-agent/sekvyr" "$ROOT/srv/x/agent.json" > "$UNITS/sekvyr-agent.service"
+export FAKE_LS="shop/prod /srv/app/shop.env"
+rooted "uninstall with a config elsewhere" 0 --uninstall
+unset FAKE_LS
+[ ! -e "$ROOT/srv/x/agent.json" ] || fail "uninstall with a config elsewhere: the machine secret is still there"
+grep -q "^node-agent rm --config $ROOT/srv/x/agent.json shop/prod" "$LOG" ||
+    fail "uninstall with a config elsewhere: the values file was not removed"
+
+# Общий /run/sekvyr: пока экземпляров несколько, остановка одного его не
+# удаляет. У старого юнита основного агента это исправляется до остановки.
+two_instances
+echo 'RuntimeDirectoryPreserve=restart' >> "$UNITS/sekvyr-agent.service"
+cat > "$STUBS/systemctl" <<EOF
+#!/bin/sh
+echo "systemctl \$*" >> "$LOG"
+[ "\$1" = disable ] && grep RuntimeDirectoryPreserve "$UNITS/sekvyr-agent.service" >> "$LOG"
+[ "\$1" = is-active ] && exit "\${FAKE_ACTIVE_RC:-0}"
+exit 0
+EOF
+rooted "uninstall the main agent" 0 --uninstall --unit sekvyr-agent
+grep -q '^RuntimeDirectoryPreserve=yes$' "$LOG" || fail "uninstall the main agent: /run/sekvyr was not kept"
+[ -e "$ROOT/run/sekvyr/main.env" ] || fail "uninstall the main agent: files of the second instance are gone"
+two_instances
+echo 'RuntimeDirectoryPreserve=restart' >> "$UNITS/sekvyr-agent.service"
+rooted "second instance" 0 --url https://panel.example --unit sekvyr-second --config "$ROOT/etc/sekvyr/second.json"
+grep -q '^RuntimeDirectoryPreserve=yes$' "$UNITS/sekvyr-agent.service" || fail "second instance: the main unit still removes /run/sekvyr"
+two_instances
+rm -f "$UNITS/sekvyr-second.service"
+rooted "the only instance" 0 --url https://panel.example
+grep -q '^RuntimeDirectoryPreserve=restart$' "$UNITS/sekvyr-agent.service" || fail "the only instance: files survive a stop"
 
 # Интервал без единицы: отказ до любых изменений.
 two_instances
