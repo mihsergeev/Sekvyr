@@ -54,6 +54,8 @@ describe('serverText по-английски', () => {
     expect(versionComment('роль: старый ключ')).toBe('роль: старый ключ')
     expect(versionComment('было 5 стало 6')).toBe('было 5 стало 6')
     expect(versionComment('переименован из закрытой папки')).toBe('renamed from a closed folder')
+    expect(versionComment('взято из другого окружения')).toBe('taken from another environment')
+    expect(versionComment('как в другом окружении')).toBe('as in another environment')
     expect(versionComment('снимок «перед релизом», версия 4')).toBe('snapshot "перед релизом", version 4')
     expect(versionComment('откат к версии 2')).toBe('rollback to version 2')
   })

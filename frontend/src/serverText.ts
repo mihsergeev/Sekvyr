@@ -386,6 +386,10 @@ const EXACT: Record<string, string> = {
   'Восстановление перенесет старое значение из папки, где у вас нет права читать значения':
     'The restore would move an old value out of a folder where you have no right to read values',
   'было в закрытой папке': 'was in a closed folder',
+  'другого окружения': 'another environment',
+  'другом окружении': 'another environment',
+  'другим окружением': 'another environment',
+  'источник отвечает слишком долго, сузьте путь': 'the source is taking too long to answer: narrow the path',
   'в закрытой папке': 'in a closed folder',
   'переименован из закрытой папки': 'renamed from a closed folder',
   'Подтвердить правку может только роль не ниже порога проекта':
@@ -462,6 +466,7 @@ const TEMPLATES: [string, string][] = [
 
   // журнал
   ['{}, повторных чтений с прошлой записи: {}', '{0}, repeated reads since the last entry: {1}'],
+  ['ключей: {}, доступно машине: {}, папка {}', 'keys: {0}, available to the machine: {1}, folder {2}'],
   ['ключей: {}', 'keys: {0}'],
   ['до этого не записано отказов: {}', 'denials not recorded before this one: {0}'],
   ['на {} мин', 'for {0} min'],
@@ -599,6 +604,9 @@ const VERSION_COMMENTS: [RegExp, string][] = [
   [/^снимок «(.+)»$/, 'snapshot "{0}"'],
   [/^снято переопределение$/, 'override removed'],
   [/^перенос из (.+)$/, 'migrated from {0}'],
+  [/^копия из другого окружения$/, 'copied from another environment'],
+  [/^взято из другого окружения$/, 'taken from another environment'],
+  [/^как в другом окружении$/, 'as in another environment'],
   [/^копия из (.+)$/, 'copied from {0}'],
   [/^взято из (.+)$/, 'taken from {0}'],
   [/^как в (.+)$/, 'as in {0}'],

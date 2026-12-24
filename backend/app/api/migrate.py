@@ -14,13 +14,24 @@
 
 from __future__ import annotations
 
+import asyncio
+
 from fastapi import APIRouter, HTTPException, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from app import access, audit, importers, secrets_store, urlguard
+from app import access, audit, importers, roles, secrets_store, urlguard
 from app.api.secrets import refuse_below_threshold
-from app.deps import MaintainerUser, SessionDep, UnsealedBox, peer_ip
+from app.deps import (
+    MaintainerUser,
+    SessionDep,
+    UnsealedBox,
+    bearer_scheme,
+    get_current_user,
+    get_unsealed_box,
+    min_level,
+    peer_ip,
+)
 from app.models import E2E2View, Environment
 
 router = APIRouter(prefix="/migrate", tags=["migrate"])
@@ -28,6 +39,10 @@ router = APIRouter(prefix="/migrate", tags=["migrate"])
 INFISICAL = "infisical"
 VAULT = "vault"
 MAX_ITEMS = importers.MAX_ITEMS
+# Предел на весь поход в источник, секунд. TIMEOUT в importers действует на
+# каждое чтение отдельно, и источник, отдающий по байту, держал бы запрос вечно.
+# Меньше proxy_read_timeout nginx (300 с), чтобы человек увидел причину.
+FETCH_LIMIT = 240
 
 
 class SourceIn(BaseModel):
@@ -194,6 +209,31 @@ def _folder(target_path: str, item_path: str) -> str:
     return secrets_store.normalize_path(base.rstrip("/") + tail)
 
 
+async def _fetch_apart(
+    request: Request, session: SessionDep, box, body: PreviewIn
+) -> tuple[object, Environment, importers.Fetched]:
+    """Поход в источник без соединения с базой и заново проверенные права.
+
+    Скорость ответа выбирает тот, кто задал адрес. Пока соединение и блокировка
+    учетки держались все это время, полтора десятка медленных предпросмотров
+    занимали весь пул, админа нельзя было отключить до конца его переноса, а
+    перенос отключенного человека все равно записывался.
+    """
+    await session.commit()
+    try:
+        async with asyncio.timeout(FETCH_LIMIT):
+            fetched = await _fetch(body)
+    except TimeoutError as exc:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST, "источник отвечает слишком долго, сузьте путь"
+        ) from exc
+    session.expire_all()
+    user = await get_current_user(request, await bearer_scheme(request), session)
+    await min_level(roles.LEVELS[roles.MAINTAINER])(user)
+    await get_unsealed_box(box)
+    return user, await _guard(session, user, body.environment_id), fetched
+
+
 async def _source(url: str) -> None:
     try:
         await urlguard.check_source_url(url)
@@ -256,10 +296,17 @@ async def infisical_projects(
     """Проекты Infisical, которые видит эта личность: чтобы не искать
     идентификатор проекта руками в чужом интерфейсе."""
     await _guard(session, user, body.environment_id)
-    await _source(body.url)
+    # Соединение с базой не ждет чужой сервер, а после него база не нужна.
+    await session.commit()
     try:
-        token = await importers.infisical_login(body.url, body.client_id, body.client_secret)
-        rows = await importers.infisical_projects(body.url, token)
+        async with asyncio.timeout(FETCH_LIMIT):
+            await _source(body.url)
+            token = await importers.infisical_login(body.url, body.client_id, body.client_secret)
+            rows = await importers.infisical_projects(body.url, token)
+    except TimeoutError as exc:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST, "источник отвечает слишком долго, сузьте путь"
+        ) from exc
     except importers.SourceError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
     return [ProjectOut(**row) for row in rows]
@@ -285,11 +332,15 @@ async def _values_now(
 
 @router.post("/preview", response_model=PreviewOut)
 async def preview(
-    body: PreviewIn, user: MaintainerUser, session: SessionDep, box: UnsealedBox
+    body: PreviewIn,
+    request: Request,
+    user: MaintainerUser,
+    session: SessionDep,
+    box: UnsealedBox,
 ) -> PreviewOut:
     """Что панель увидела на той стороне и что случится с каждым ключом."""
-    env = await _guard(session, user, body.environment_id)
-    fetched = await _fetch(body)
+    await _guard(session, user, body.environment_id)
+    user, env, fetched = await _fetch_apart(request, session, box, body)
     if len(fetched.items) > MAX_ITEMS:
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
@@ -367,7 +418,8 @@ async def apply(
     """Перенос. Значения в журнал не попадают - только сколько их было."""
     env = await _guard(session, user, body.environment_id)
     await refuse_below_threshold(session, user, env)
-    fetched = await _fetch(body)
+    user, env, fetched = await _fetch_apart(request, session, box, body)
+    await refuse_below_threshold(session, user, env)
     if len(fetched.items) > MAX_ITEMS:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "слишком много ключей — сузьте путь")
     await _require_folders(

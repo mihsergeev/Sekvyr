@@ -541,6 +541,7 @@ async def secret_history(
     # прежние имя и папка в истории - сведения о ней.
     can_list = await _checker(session, user, env, access.LIST)
     can_read = await _checker(session, user, env, access.READ)
+    hidden = await _hidden_envs(session, user, env.project_id)
     return [
         VersionOut(
             closed=bool(v.path_at) and v.path_at != secret.path and not can_read(v.path_at),
@@ -549,7 +550,7 @@ async def secret_history(
             path=v.path_at if can_list(v.path_at or "/") else secret.path,
             deleted=v.deleted,
             author=v.author,
-            comment=_hide_closed_place(v.comment or "", can_list),
+            comment=_hide_neighbour(_hide_closed_place(v.comment or "", can_list), hidden),
             created_at=to_utc(v.created_at).isoformat() if v.created_at else "",
             current=v.version == secret.current_version,
             status=v.status,
@@ -1574,6 +1575,7 @@ async def env_events(
             secret.path,
             secret.name if secret.path == "/" else f"{secret.path}/{secret.name}",
         )
+    hidden = await _hidden_envs(session, user, env.project_id)
     out: list[EventRow] = []
     for row in rows:
         key = ""
@@ -1616,10 +1618,39 @@ async def env_events(
                 actor=row.actor,
                 action=row.action,
                 key=key,
-                detail=_hide_closed_place(detail, can_list),
+                detail=_hide_closed_place(_hide_neighbour(detail, hidden), can_list),
             )
         )
     return out
+
+
+async def _hidden_envs(session: SessionDep, user, project_id: int) -> set[str]:
+    """Имена окружений проекта, которых нет в списке окружений этого человека."""
+    if roles.has_full_access(user.role):
+        return set()
+    names = dict(
+        (await session.execute(
+            select(Environment.id, Environment.name).where(Environment.project_id == project_id)
+        )).tuples().all()
+    )
+    seen = await access.visible_in(session, user, access.LIST, project_id, list(names))
+    seen |= await access.visible_in(session, user, access.READ, project_id, list(names))
+    return {name for env_id, name in names.items() if env_id not in seen}
+
+
+def _hide_neighbour(text: str, hidden: set[str]) -> str:
+    """Имя скрытого окружения в комментарии и подробности ("взято из dev",
+    "версия 3 · как в dev", "было /:KEY · вслед за dev")."""
+    head, dot, tail = text.rpartition(" · ")
+    for prefix, closed in (
+        ("взято из ", "взято из другого окружения"),
+        ("как в ", "как в другом окружении"),
+        ("копия из ", "копия из другого окружения"),
+        ("вслед за ", "вслед за другим окружением"),
+    ):
+        if tail.startswith(prefix) and tail[len(prefix):] in hidden:
+            return head + dot + closed
+    return text
 
 
 def _hide_closed_place(text: str, can_list: access.PlaceCheck) -> str:
@@ -1692,6 +1723,7 @@ async def spread_secret(
     value = await secrets_store.read_value(session, box, secret)
 
     rows: list[SpreadResult] = []
+    hidden = await _hidden_envs(session, user, env.project_id)
     # Все окружения проекта из списка блокируются заранее и по возрастанию
     # номера, до первой записи в журнал. Иначе раскладка держала блокировку
     # журнала и ждала окружение, а обычная запись в то же окружение держала его
@@ -1710,7 +1742,10 @@ async def spread_secret(
             project_id=target.project_id, environment_id=target.id, path=body.path
         )
         if not await access.allowed(session, user, access.WRITE, scope):
-            rows.append(SpreadResult(environment=target.name, state="denied"))
+            # Окружение, которого человек не видит, для него как чужое: ответ с
+            # именем перечислял бы скрытые окружения перебором номеров.
+            if target.name not in hidden:
+                rows.append(SpreadResult(environment=target.name, state="denied"))
             continue
 
         # Сравниваем с тем, что окружение отдает, с учетом наследования: если
@@ -2247,13 +2282,14 @@ async def list_pending(
         for secret, version in await secrets_store.pending_versions(session, env_id)
         if can_list(version.path_at)
     ]
+    hidden = await _hidden_envs(session, user, env.project_id)
     return [
         PendingOut(
             name=version.name_at,
             path=version.path_at,
             version=version.version,
             author=version.author,
-            comment=version.comment,
+            comment=_hide_neighbour(version.comment or "", hidden),
             created_at=to_utc(version.created_at).isoformat() if version.created_at else "",
             deleted=version.deleted,
         )
