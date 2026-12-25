@@ -443,6 +443,7 @@ const TEMPLATES: [string, string][] = [
     '{0}: the answer is not in the format described by the source API',
   ],
   ['{}: ответ больше {} МБ, сузьте путь', '{0}: the answer is larger than {1} MB, narrow the path'],
+  ['значений больше {} МБ, сузьте путь', 'the values are larger than {0} MB, narrow the path'],
   ['на той стороне больше {} ключей, сузьте путь', 'the source has more than {0} keys, narrow the path'],
   [
     'ключей из импортов Infisical: {}. Они переносятся как обычные ключи и ссылками больше не будут, а ключ самого окружения важнее импортированного с тем же именем',
