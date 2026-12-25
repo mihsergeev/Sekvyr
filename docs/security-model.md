@@ -49,7 +49,10 @@ how that rule is kept. Who can attack the panel and what stops them is in the
 
 ### What this gives and what it does not
 
-- A database dump, its backup and a disk image are useless without the root key.
+- Without the root key, no value can be read from a database dump, its backup or
+  a disk image. But second-factor keys and alert channel tokens are there in plain
+  text, and passwords of people as hashes: if an unsealed dump leaks, change the
+  passwords, the second factor and those tokens.
 - Root on the host with the panel **sealed** gives nothing either.
 - Root on the host with the panel unsealed takes the key from process memory.
   That is the boundary of the scheme, and the only way around it is a mode where

@@ -158,8 +158,9 @@ explicit opt-in. Production HA or WORM is not provided by default.
   the vault is created. The file can also be added later, in any mode, shares
   included: the "Remember the key on the server" button in the Vault section
   (it appears once `SEKVYR_ROOT_KEY_FILE` is set).
-- **No plaintext in the database.** A database dump, and its backup, are noise
-  without the key.
+- **No plaintext values in the database.** Without the key, a database dump and
+  its backup do not reveal a single value. They do hold second-factor keys and
+  password hashes of people: see [backups](docs/backup.md).
 - **Hash-chained audit log.** Every entry carries the hash of the previous one,
   so a row cannot be removed or edited unnoticed, and the panel recounts the
   chain daily. A copy of the entries goes to an external receiver, otherwise the

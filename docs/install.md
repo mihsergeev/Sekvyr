@@ -93,7 +93,7 @@ client, and the allow-list refuses everyone who comes over IPv6.
      shown once: hand them to different people and keep them in different
      places. After every restart the panel waits for enough shares.
    - **One key you enter yourself** after every restart. It is not stored on the
-     server, so a dump, a backup or a stolen disk is useless without it.
+     server, so no value can be read from a dump, a backup or a stolen disk.
    - **One key on the server**: the panel comes up on its own, and root on the
      host means access to every value. Save the key to
      `<install>/secret/root.key` with mode 0400 and owner 10001, set
