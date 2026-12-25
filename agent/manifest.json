@@ -1,16 +1,16 @@
 {
-  "version": "1.0.9",
+  "version": "1.0.10",
   "files": {
     "amd64": {
-      "sha256": "659221cf62b67ac424c082fe1b539352cdd653a78a129d6e11d781ca45e2cdda",
-      "size": 7450748
+      "sha256": "c0086071b055beb764a058fcd1b8a926a11bd1f9390f6f0f174e21712c0a42fe",
+      "size": 7454844
     },
     "arm64": {
-      "sha256": "3f3702653471429c437eae1c7cefc2731904ce72ad1aea1dda9d8f52d29a2f49",
+      "sha256": "4e68ae3132338fe082562179909acee220e662226286a5c09e8e8c9b9579930c",
       "size": 6881404
     }
   },
-  "signature": "lTT56NY8/lk6H2DsTZTBd4Gsfqp5I0egsT+VV9MnCtbSWhjqcOkYsp60YnCeVHXJzBqYkPJMjGfEAM53oaY0Bw==",
-  "signed_at": "2026-12-25T09:00:00.628001+00:00",
-  "signature_v2": "nrCMNJ7OGvAFy5BKEf7R5NEscHGROB2gH8lLGkFaBDi3ZsTAz4Z0JdnJ7DKueQ/fteZpW4NEq7HtbHV6VXteCg=="
+  "signature": "8f/zhToqYz4mxDzy1QHse/TeaMoR3y9o/FQyFemUmEskFfc0Qh/SxPqcYwQSbLP6gnIfU9GT6BW1AghERllKDQ==",
+  "signed_at": "2026-12-25T22:08:21.488784+00:00",
+  "signature_v2": "gZb2HDbTndWChwUk7rrkG+jX2Pxg6sFfVs7UG/f1NJzonlfF26EzXIzF0YA544wKI/q8MzYE9r5Iqh8ohd0YAQ=="
 }
