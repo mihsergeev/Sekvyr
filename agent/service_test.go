@@ -339,13 +339,13 @@ func TestAppWithoutCopyStillAsksThePanel(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("STATE_DIRECTORY", dir)
 	cfg := &Config{URL: panel.URL, ClientID: "c", ClientSecret: "s", Project: "a", Env: "prod", path: filepath.Join(dir, "agent.json"),
-		round: &round{ctx: context.Background(), down: &netError{errors.New("timeout")}}}
+		round: &round{ctx: context.Background(), down: &netError{err: errors.New("timeout")}}}
 	res, err := fetchOrCache(cfg, true)
 	if err != nil || res.fallback != nil || panel.count("secrets") != 1 {
 		t.Fatalf("the panel was not asked: %v", err)
 	}
 	// Теперь копия есть, и второго ожидания не будет.
-	cfg.round = &round{ctx: context.Background(), down: &netError{errors.New("timeout")}}
+	cfg.round = &round{ctx: context.Background(), down: &netError{err: errors.New("timeout")}}
 	res, err = fetchOrCache(cfg, true)
 	if err != nil || res.fallback == nil || panel.count("secrets") != 1 {
 		t.Fatalf("the copy was not used: %v", err)

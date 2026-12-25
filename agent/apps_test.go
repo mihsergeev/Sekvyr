@@ -130,6 +130,7 @@ func TestRemoveKeepsSharedFile(t *testing.T) {
 	if _, err := os.Stat(file); err != nil {
 		t.Fatalf("rm удалил файл, который пишет shop/prod: %v", err)
 	}
+	markWritten(&Config{path: path}, file)
 	if err := cmdRemove([]string{"--config", path, "shop/prod"}); err != nil {
 		t.Fatal(err)
 	}

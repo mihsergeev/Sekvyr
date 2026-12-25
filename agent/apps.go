@@ -503,18 +503,32 @@ func cmdRemove(args []string) error {
 	for _, app := range cfg.apps() {
 		shared = shared || outputLocation(app.Out) == location
 	}
-	if !*keep && !shared {
+	gone := cfg.forApp(*removed)
+	mark := writtenMark(gone, out)
+	left := false
+	switch {
+	case *keep || shared:
+		// Файл, который пишет и другое приложение (конфиг со старых версий),
+		// остается ему.
+	case inRunDir(out) || exists(mark):
 		// Файл со значениями больше некому обновлять, а приложение, читающее
-		// протухший файл, - худший из исходов. Файл, который пишет и другое
-		// приложение (конфиг со старых версий), остается ему.
+		// протухший файл, - худший из исходов.
 		_ = os.Remove(out)
+		_ = os.Remove(mark)
+	default:
+		// Агент этого файла не писал: он может быть чьим угодно.
+		left = exists(out)
 	}
 	// Копия значений и отметка о несделанной команде уходят вместе с
 	// приложением: обещание rm - "значений этого приложения на сервере нет".
-	gone := cfg.forApp(*removed)
 	removeCache(gone)
 	_ = os.Remove(hookMarker(gone))
 	fmt.Printf(tr("sekvyr: %s убрано\n", "sekvyr: %s removed\n"), removed.name())
+	if left {
+		fmt.Printf(tr(
+			"sekvyr: файл %s оставлен на месте, агент его не писал: если в нем значения, удалите его сами\n",
+			"sekvyr: the file %s was left in place, the agent did not write it: if it holds values, delete it yourself\n"), out)
+	}
 	if cfg.BoundOut != "" && outputLocation(cfg.BoundOut) == location {
 		fmt.Printf(tr(
 			"sekvyr: файл этого приложения задавал флаг службы -o %s: запустите установщик заново без --out\n",

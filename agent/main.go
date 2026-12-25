@@ -113,6 +113,9 @@ type round struct {
 	down error
 	// Сколько запросов значений подряд остались без ответа.
 	missed int
+
+	// Адрес сервера в своей сети, один на круг: см. localIP.
+	ip *string
 }
 
 // tokenReuse - сколько токен служит в пределах круга. Сам он живет дольше, но
@@ -404,7 +407,11 @@ type panelError struct {
 func (e *panelError) Error() string { return e.text }
 
 // netError - панель не ответила вовсе: сеть, перезапуск, обрыв посреди ответа.
-type netError struct{ err error }
+type netError struct {
+	err error
+	// Ответ начался и оборвался: панель жива, медленный только этот ответ.
+	partial bool
+}
 
 // Имена из чужого сертификата попадают в текст ошибки как есть, вместе с
 // переводами строк и управляющими символами терминала.
@@ -419,10 +426,20 @@ const maxBody = 32 << 20
 // panelTimeout - сколько ждать ответа панели. Переменная - ради тестов.
 var panelTimeout = 20 * time.Second
 
+// panelTransport проверяет, живо ли соединение HTTP/2. NAT или межсетевой экран
+// забывает его молча, а круг короче срока простоя, и без проверки агент
+// четверть часа слал бы запросы в никуда при живой панели.
+var panelTransport = func() *http.Transport {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.HTTP2 = &http.HTTP2Config{SendPingTimeout: 10 * time.Second, PingTimeout: 5 * time.Second}
+	return t
+}()
+
 func do(req *http.Request, out any) error {
 	req.Header.Set("User-Agent", "sekvyr-agent/"+Version)
 	client := &http.Client{
-		Timeout: panelTimeout,
+		Transport: panelTransport,
+		Timeout:   panelTimeout,
 		CheckRedirect: func(next *http.Request, via []*http.Request) error {
 			// Go can replay POST credentials on 307/308 even when it strips
 			// Authorization. Keep both the body and headers on the panel origin.
@@ -436,7 +453,7 @@ func do(req *http.Request, out any) error {
 	}
 	res, err := client.Do(req)
 	if err != nil {
-		return &netError{err}
+		return &netError{err: err}
 	}
 	defer res.Body.Close()
 	if res.StatusCode >= 300 && res.StatusCode < 400 {
@@ -474,7 +491,7 @@ func do(req *http.Request, out any) error {
 		}
 	}
 	if err != nil {
-		return &netError{err}
+		return &netError{err: err, partial: true}
 	}
 	if len(raw) > maxBody {
 		return fmt.Errorf(tr("ответ панели больше %d МБ: столько агент не читает",
@@ -500,9 +517,9 @@ func unreachable(err error) bool {
 	if errors.As(err, &refused) {
 		// 429 панель отдает на вход машины только после серии отказов этой
 		// машине (отозвана, выключена, не с того адреса): копия значений ей не
-		// положена так же, как при 403.
+		// положена так же, как при 403. Голый 429 - ограничение частоты в прокси.
 		switch refused.code {
-		case http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests:
+		case http.StatusUnauthorized, http.StatusForbidden:
 			return false
 		case http.StatusRequestTimeout:
 			return true
@@ -570,9 +587,10 @@ func fetch(cfg *Config) (*secretsResponse, error) {
 	if r := cfg.round; r != nil {
 		// Вход панель отдает, а значения висят. С первого раза панель лежачей не
 		// считаем: одно приложение, чей ответ не доходит никогда, оставило бы
-		// соседей без новых значений.
+		// соседей без новых значений. Ответ, который начался и не успел дойти
+		// (узкий канал), лежачей панелью не считается вовсе.
 		var gone *netError
-		if !errors.As(err, &gone) {
+		if !errors.As(err, &gone) || gone.partial {
 			r.missed = 0
 		} else if r.missed++; r.missed > 1 {
 			r.down = err
@@ -902,7 +920,9 @@ func renderEnv(values []value) (string, []string) {
 	var b strings.Builder
 	var skipped []string
 	for _, v := range values {
-		if fileBadName(v.Name) {
+		// С нулевым символом в одном значении systemd и compose не читают
+		// файл целиком. О таком ключе говорит warnValues.
+		if fileBadName(v.Name) || strings.ContainsRune(v.Value, 0) {
 			skipped = append(skipped, v.Name)
 			continue
 		}
@@ -918,6 +938,9 @@ func renderEnv(values []value) (string, []string) {
 // а не на каждом круге: иначе журнал службы заполнили бы одни повторы.
 func warnSkipped(app string, names []string) {
 	for _, name := range names {
+		if !fileBadName(name) {
+			continue
+		}
 		fmt.Fprintf(os.Stderr, tr("sekvyr: %s: ключ %q пропущен - такое имя сломало бы файл; переименуйте его в панели\n",
 			"sekvyr: %s: key %q skipped, such a name would break the file; rename it in the panel\n"), app, name)
 	}
@@ -933,6 +956,11 @@ func warnValues(app string, values []value) {
 			"sekvyr: %s: key %q is shadowed by a key with the same name in another folder: an environment file has no folders\n"), app, name)
 	}
 	for _, v := range kept {
+		if strings.ContainsRune(v.Value, 0) && !fileBadName(v.Name) {
+			fmt.Fprintf(os.Stderr, tr("sekvyr: %s: ключ %q пропущен - в значении нулевой символ, и файл с ним не прочтут ни systemd, ни docker compose; исправьте значение в панели\n",
+				"sekvyr: %s: key %q skipped, its value has a NUL character and neither systemd nor docker compose would read the file; fix the value in the panel\n"), app, v.Name)
+			continue
+		}
 		if strings.Contains(v.Value, "\r") && !fileBadName(v.Name) {
 			fmt.Fprintf(os.Stderr, tr("sekvyr: %s: в значении ключа %q есть возврат каретки (переносы строк Windows): docker compose прочтет его верно, а EnvironmentFile systemd - как два символа \\r. Уберите его в панели или запускайте через sekvyr run\n",
 				"sekvyr: %s: the value of key %q has a carriage return (Windows line endings): docker compose reads it correctly, systemd EnvironmentFile reads it as the two characters \\r. Remove it in the panel or use sekvyr run\n"), app, v.Name)
@@ -1226,8 +1254,8 @@ func withValues(parent []string, values []value) ([]string, error) {
 		// может: значение e2e-проекта запечатывает браузер.
 		if strings.ContainsRune(v.Value, 0) {
 			return nil, fmt.Errorf(tr(
-				"%s: в значении нулевой символ, в переменную окружения его не передать: положите значение в файл через sekvyr render",
-				"%s: the value contains a NUL character and cannot go into an environment variable: put it into a file with sekvyr render"), v.Name)
+				"%s: в значении нулевой символ, в переменную окружения его не передать: исправьте значение в панели",
+				"%s: the value contains a NUL character and cannot go into an environment variable: fix the value in the panel"), v.Name)
 		}
 		if len(line) >= maxEnvString {
 			return nil, fmt.Errorf(tr(
@@ -1481,6 +1509,9 @@ func cmdAgent(args []string) error {
 				warnValues(app.name(), res.Values)
 				hook = true
 			}
+			if written {
+				markWritten(appCfg, app.Out)
+			}
 			hook = hook && app.OnChange != "" && written
 			if hook {
 				// Отметка - до запуска: агента могут убить посреди команды
@@ -1651,7 +1682,21 @@ func osName() string {
 // - то есть отвечает ровно на вопрос "под каким адресом меня видно в своей
 // сети". Перебирать интерфейсы бессмысленно: их бывает десяток, и какой из них
 // "тот самый", знает только маршрутизация.
-func localIP(panelURL string) string {
+//
+// Имя панели ищет DNS, а за HTTPS_PROXY он может молчать: ждем секунду и один
+// раз за круг, а не по десять секунд на каждое приложение.
+func localIP(cfg *Config) string {
+	if r := cfg.round; r != nil {
+		if r.ip == nil {
+			ip := findLocalIP(cfg.context(), cfg.URL)
+			r.ip = &ip
+		}
+		return *r.ip
+	}
+	return findLocalIP(cfg.context(), cfg.URL)
+}
+
+func findLocalIP(ctx context.Context, panelURL string) string {
 	host := panelURL
 	if u, err := url.Parse(panelURL); err == nil && u.Host != "" {
 		host = u.Hostname()
@@ -1663,7 +1708,8 @@ func localIP(panelURL string) string {
 			host = net.JoinHostPort(host, "443")
 		}
 	}
-	c, err := net.Dial("udp", host)
+	dialer := net.Dialer{Timeout: time.Second}
+	c, err := dialer.DialContext(ctx, "udp", host)
 	if err != nil {
 		return ""
 	}
@@ -1704,7 +1750,7 @@ func report(cfg *Config, res *secretsResponse, out string) {
 		// Система и адрес во внутренней сети: секретом не являются, а в панели
 		// отвечают на вопрос "куда я сейчас зайду и что там за машина".
 		"os":       osName(),
-		"local_ip": localIP(cfg.URL),
+		"local_ip": localIP(cfg),
 	}, access, nil)
 }
 
@@ -1724,7 +1770,7 @@ func reportKey(cfg *Config) {
 		"agent_version": Version,
 		"public_key":    pub,
 		"os":            osName(),
-		"local_ip":      localIP(cfg.URL),
+		"local_ip":      localIP(cfg),
 	}, access, nil)
 }
 
@@ -1770,6 +1816,27 @@ func hookMarker(cfg *Config) string {
 		name = cfg.Group + "+" + name
 	}
 	return filepath.Join(cacheDir(cfg), "hook-"+name+".pending")
+}
+
+// writtenMark - отметка, что файл вне runDir писал агент. Без нее sekvyr rm и
+// снятие агента удаляли и чужой: рукописный .env, который служба не смогла
+// переписать, или compose.yml из-за опечатки в -o.
+func writtenMark(cfg *Config, out string) string {
+	sum := sha256.Sum256([]byte(outputLocation(out)))
+	return filepath.Join(cacheDir(cfg), "file-"+hex.EncodeToString(sum[:16])+".written")
+}
+
+func inRunDir(out string) bool {
+	return filepath.Dir(outputLocation(out)) == resolveOutputDir(runDir)
+}
+
+func markWritten(cfg *Config, out string) {
+	if inRunDir(out) {
+		return
+	}
+	if mark := writtenMark(cfg, out); !exists(mark) {
+		_ = os.WriteFile(mark, nil, 0o600)
+	}
 }
 
 func exists(path string) bool {
@@ -2104,7 +2171,7 @@ func applyUpdate(cfg *Config, m *manifest) error {
 	}
 	res, err := client.Do(req)
 	if err != nil {
-		return &netError{err}
+		return &netError{err: err}
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {

@@ -218,7 +218,7 @@ func TestOnlyUnreachablePanelFallsBackToCopy(t *testing.T) {
 			t.Fatalf("%d: %v", code, got)
 		}
 	}
-	if !unreachable(&netError{errors.New("connection refused")}) {
+	if !unreachable(&netError{err: errors.New("connection refused")}) {
 		t.Fatal("сеть не считается недоступностью")
 	}
 	if unreachable(&json.SyntaxError{Offset: 1}) || unreachable(errors.New("unexpected end of JSON input")) {

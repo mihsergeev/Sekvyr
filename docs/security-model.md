@@ -276,7 +276,7 @@ how that rule is kept. Who can attack the panel and what stops them is in the
   node key and bound to the configured source. An explicit access denial
   discards that copy so a later outage cannot restore it. `--no-cache`
   disables the copy and removes it, and `sekvyr rm` removes it together with
-  the application file. See [Docker setup](app-docker.md) for cache upgrades.
+  the application file the agent wrote. See [Docker setup](app-docker.md) for cache upgrades.
 - The agent service runs with `ProtectSystem=strict`: it can write only to its
   own directories. The command after a change runs within the same limits, and
   home directories are read-only to it.

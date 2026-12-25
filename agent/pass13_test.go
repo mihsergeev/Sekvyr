@@ -216,7 +216,7 @@ func TestRunKeepsItsCopyWhenTheServiceStateIsReadOnly(t *testing.T) {
 
 // Имя в чужом сертификате выбирает тот, кто перехватил соединение.
 func TestNetworkErrorIsPlain(t *testing.T) {
-	text := (&netError{errors.New("certificate is valid for a\x1b[2J\nsekvyr: updated to 9.9.9, not panel")}).Error()
+	text := (&netError{err: errors.New("certificate is valid for a\x1b[2J\nsekvyr: updated to 9.9.9, not panel")}).Error()
 	if strings.ContainsAny(text, "\x1b\n") {
 		t.Fatalf("%q", text)
 	}

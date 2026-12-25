@@ -80,12 +80,19 @@ var serviceState = "/var/lib/sekvyr"
 // юниту приложения, которое он запускает.
 var ownState = false
 
+// ownDirectory - каталог состояния юнита. При нескольких каталогах в
+// StateDirectory= systemd перечисляет их через двоеточие: берем первый.
+func ownDirectory() string {
+	first, _, _ := strings.Cut(os.Getenv("STATE_DIRECTORY"), ":")
+	return first
+}
+
 // stateDir - каталог с ключом ноды и копиями значений, пусто - рядом с
 // конфигом. У sekvyr run в юните приложения STATE_DIRECTORY - каталог этого
 // приложения: там заводился второй ключ ноды, и e2e-проект отвечал отказом,
 // который повторная выдача ключа не лечила. Поэтому состояние службы главнее.
 func stateDir() string {
-	dir := os.Getenv("STATE_DIRECTORY")
+	dir := ownDirectory()
 	if dir != "" && ownState {
 		return dir
 	}

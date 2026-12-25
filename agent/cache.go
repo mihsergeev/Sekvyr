@@ -47,11 +47,11 @@ type cached struct {
 // в юните приложения с ProtectSystem=strict: ключ он читает из каталога службы,
 // а записать туда не может, и копия с отметкой e2e идут в каталог приложения.
 func cacheDir(cfg *Config) string {
-	if path := os.Getenv("SEKVYR_NODE_KEY"); path != "" && os.Getenv("STATE_DIRECTORY") == "" {
+	if path := os.Getenv("SEKVYR_NODE_KEY"); path != "" && ownDirectory() == "" {
 		return filepath.Dir(path)
 	}
 	if dir := stateDir(); dir != "" {
-		if own := os.Getenv("STATE_DIRECTORY"); own != "" && own != dir && !writable(dir) {
+		if own := ownDirectory(); own != "" && own != dir && !writable(dir) {
 			return own
 		}
 		return dir

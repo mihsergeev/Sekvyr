@@ -184,7 +184,8 @@ the agent with "this machine has not been granted the environment".
 
 To drop an application: `sudo sekvyr rm checkout/prod` (the values file and the
 agent's copy of this application's values are removed too, so that nothing keeps
-running off a stale copy).
+running off a stale copy). A file outside `/run/sekvyr` that the agent has never
+written is left in place, and the command prints its path.
 
 The default path comes from the project name. So a second environment of the same
 project (stage next to prod) or a project with the same name in another group is
