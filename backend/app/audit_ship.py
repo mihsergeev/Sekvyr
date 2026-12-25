@@ -120,8 +120,7 @@ async def run(session_factory, settings: Settings) -> None:
                 total += sent
             sent = total
             if sent and complained:
-                complained = False
-                await alerts.notify_later(
+                complained = not await alerts.notify_later(
                     session_factory, "🟢 Sekvyr: журнал снова уезжает на приёмник"
                 )
         except asyncio.CancelledError:
@@ -129,8 +128,8 @@ async def run(session_factory, settings: Settings) -> None:
         except Exception as exc:  # noqa: BLE001 - цикл не должен умирать
             log.warning("журнал не уехал: %s", alerts.delivery_error(exc))
             if not complained:
-                complained = True
-                await alerts.notify_later(
+                # Канал мог лежать вместе с приемником: тогда скажем в другой раз.
+                complained = await alerts.notify_later(
                     session_factory,
                     "🔥 Sekvyr: копия журнала не уходит на приёмник — "
                     "внешней копии записей сейчас нет",

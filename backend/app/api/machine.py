@@ -808,7 +808,7 @@ async def read_secrets(
         # полную выгрузку, сделанную следом.
         detail=f"ключей: {len(values)}"
         if folder is None
-        else f"ключей: {len(values)}, доступно машине: {len(readable)}, папка {folder}",
+        else f"ключей: {len(values)}, доступно машине: {len(readable)}, папка {_plain(folder, 400)}",
         ip=peer_ip(request),
         # Оператор читает несколько папок одного окружения по очереди. Отпечаток
         # одной папки менялся бы на каждом чтении и писал бы строку в журнал.

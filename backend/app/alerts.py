@@ -102,6 +102,18 @@ def _telegram_html(text: str, link: str) -> str:
     return safe.replace("Sekvyr", anchor, 1)
 
 
+# Предел Telegram - 4096 единиц UTF-16. Текст длиннее он отвергает целиком, и
+# сообщение, собранное из имен ключей, не уходило бы никогда.
+TELEGRAM_UNITS = 4000
+
+
+def _telegram_cut(text: str) -> str:
+    raw = text.encode("utf-16-le", "replace")
+    if len(raw) <= TELEGRAM_UNITS * 2:
+        return text
+    return raw[: TELEGRAM_UNITS * 2].decode("utf-16-le", "ignore") + "…"
+
+
 async def send(cfg: dict, text: str, link: str = "") -> list[str]:
     """Шлет текст во все настроенные каналы. Возвращает список ошибок."""
     global last_delivery
@@ -113,11 +125,12 @@ async def send(cfg: dict, text: str, link: str = "") -> list[str]:
         base = (settings.alert_telegram_api.strip() or "https://api.telegram.org").rstrip("/")
         url = f"{base}/bot{token}/sendMessage"
         payload: dict = {"chat_id": chat, "disable_web_page_preview": True}
+        short = _telegram_cut(text)
         if link:
-            payload["text"] = _telegram_html(text, link)
+            payload["text"] = _telegram_html(short, link)
             payload["parse_mode"] = "HTML"
         else:
-            payload["text"] = text
+            payload["text"] = short
         try:
             async with httpx.AsyncClient(timeout=10, follow_redirects=False) as http:
                 response = await http.post(url, json=payload)

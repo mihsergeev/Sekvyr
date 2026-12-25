@@ -121,7 +121,8 @@ async def _get_json(http: httpx.AsyncClient, method: str, url: str, what: str, *
         raise _fail(exc, what) from exc
     try:
         data = json.loads(bytes(body)) if body else None
-    except ValueError:
+    except (ValueError, RecursionError):
+        # RecursionError - вложенность в тысячи уровней.
         data = None
     if code == 404:
         return code, data
@@ -335,9 +336,10 @@ async def vault_fetch(url: str, token: str, *, mount: str, path: str = "") -> Fe
     root = path.strip("/")
     headers = {"X-Vault-Token": token}
     items: list[Item] = []
-    seen = 0
+    seen = size = 0
 
     def add(secret: str, payload: dict) -> None:
+        nonlocal size
         rel = secret[len(root):].strip("/") if root else secret
         folder = "/" + rel if rel else "/"
         for name, value in payload.items():
@@ -351,6 +353,10 @@ async def vault_fetch(url: str, token: str, *, mount: str, path: str = "") -> Fe
                 # Числа, флаги и вложенные объекты - JSON, а не repr Питона:
                 # True должно приехать как true, а словарь - как объект.
                 text = json.dumps(value, ensure_ascii=False)
+            # MAX_BYTES в _get_json - на один ответ, а здесь копятся все.
+            size += len(text)
+            if size > MAX_BYTES:
+                raise SourceError(f"значений больше {MAX_BYTES // 2**20} МБ, сузьте путь")
             items.append(Item(path=folder, name=name, value=text))
 
     async with _client() as http:
