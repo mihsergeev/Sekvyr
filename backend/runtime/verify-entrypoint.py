@@ -31,12 +31,12 @@ for code in ("/srv/app/api", "/srv/app/api/machine.py", "/srv/alembic/versions")
     path=Path(code)
     assert path.stat().st_uid==0 and not os.access(path,os.W_OK)
 (root/"data"/"application-write").write_text("public runtime fixture")
-def finish(signum,frame):
-    print(json.dumps({"termReceived":True}),flush=True)
-    raise SystemExit(0)
-signal.signal(signal.SIGTERM,finish)
+# Waited for, not handled: the parent signals as soon as it reads "ready", and a
+# handler that prints while this print is still flushing fails as reentrant.
+signal.pthread_sigmask(signal.SIG_BLOCK,[signal.SIGTERM])
 print(json.dumps({"ready":True,"pid":os.getpid(),"uid":os.getuid(),"gid":os.getgid()}),flush=True)
-signal.pause()
+got=signal.sigwait([signal.SIGTERM])
+print(json.dumps({"termReceived":got==signal.SIGTERM}),flush=True)
 """
 
 

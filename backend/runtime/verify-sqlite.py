@@ -4,8 +4,10 @@ import sqlite3
 import subprocess
 from pathlib import Path
 
-VERSION = "3.54.1"
-SOURCE_ID = "2026-10-16 14:45:20 555e07ef33f69a0957d24d8e555b702464a131d6f1607f4c3c1e4551e8e6ca76"
+# CVE-2026-119373 and its neighbours are fixed in 3.54.1, CVE-2026-119586 in -r1.
+# A newer package from the same Alpine branch is welcome, an older one is not.
+MIN_VERSION = (3, 54, 1)
+MIN_PACKAGE = "3.54.1-r1"
 REQUIRED_OPTIONS = {
     "ENABLE_FTS3", "ENABLE_FTS3_PARENTHESIS", "ENABLE_FTS4", "ENABLE_FTS5",
     "ENABLE_COLUMN_METADATA", "SECURE_DELETE", "ENABLE_UNLOCK_NOTIFY",
@@ -15,15 +17,13 @@ REQUIRED_OPTIONS = {
 
 
 def verify():
-    if sqlite3.sqlite_version != VERSION:
-        raise RuntimeError("SQLite version mismatch")
+    if sqlite3.sqlite_version_info < MIN_VERSION:
+        raise RuntimeError("SQLite is too old")
     with sqlite3.connect(":memory:") as connection:
         # This pragma must run before any DML opens an implicit transaction.
         connection.execute("PRAGMA foreign_keys=ON")
         if connection.execute("PRAGMA foreign_keys").fetchone()[0] != 1:
             raise RuntimeError("SQLite foreign keys unavailable")
-        if connection.execute("SELECT sqlite_source_id()").fetchone()[0] != SOURCE_ID:
-            raise RuntimeError("SQLite source identity mismatch")
         options = {row[0] for row in connection.execute("PRAGMA compile_options")}
         if not REQUIRED_OPTIONS.issubset(options):
             raise RuntimeError("SQLite compile options mismatch")
@@ -59,11 +59,16 @@ def verify():
         raise RuntimeError("SQLite loaded-library path mismatch")
     owner = subprocess.run(["apk", "--legacy-info", "info", "--who-owns", str(library)],
                            capture_output=True, text=True, check=True).stdout.strip()
-    if owner.rsplit(" ", 1)[-1] != "sqlite-libs-3.54.1-r1":
+    package = owner.rsplit(" ", 1)[-1]
+    name, _, installed = package.rpartition("sqlite-libs-")
+    if name or not installed:
         raise RuntimeError("SQLite library APK ownership mismatch")
-    subprocess.run(["apk", "info", "--exists", "sqlite-libs=3.54.1-r1"],
-                   capture_output=True, check=True)
-    return {"sqliteVersion": VERSION, "sourceIdVerified": True,
+    # apk itself compares the versions: "-r10" is newer than "-r9".
+    order = subprocess.run(["apk", "version", "-t", installed, MIN_PACKAGE],
+                           capture_output=True, text=True, check=True).stdout.strip()
+    if order not in ("=", ">"):
+        raise RuntimeError("SQLite package is too old")
+    return {"sqliteVersion": sqlite3.sqlite_version, "package": package,
             "compileOptionsVerified": True, "fts5NegativeRowidRegression": True,
             "foreignKeyConstraintVerified": True, "loadedLibraryOwnedByAPK": True}
 

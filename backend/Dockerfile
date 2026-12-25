@@ -16,17 +16,7 @@ RUN set -eu; \
             -o /out/sekvyr-linux-$arch .; \
     done
 
-# Build the fixed SQLite as an APK with the target architecture and stable ABI.
-FROM python:3.12.16-alpine3.24@sha256:c5ba3deef00c7758561a0f03c26f44f10589263d40e732b8748e0d1f38f6dd89 AS sqlite-build
-RUN apk upgrade --no-cache && \
-    apk add --no-cache alpine-sdk abuild=3.17.0-r0 readline-dev unzip
-COPY backend/runtime/sqlite/ /build/sqlite/
-ARG SOURCE_DATE_EPOCH=1792161920
-# The private package-signing key is created only on this RUN's tmpfs.
-RUN --mount=type=tmpfs,target=/tmp/signing \
-    SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" sh /build/sqlite/build-apk.sh
-
-FROM python:3.12.16-alpine3.24@sha256:c5ba3deef00c7758561a0f03c26f44f10589263d40e732b8748e0d1f38f6dd89 AS runtime
+FROM python:3.12.16-alpine3.25@sha256:3ed2b2d6f92e4b4fce1ae0ea0e6759f05799626387ec288962e947565ab7d3dc AS runtime
 
 # Панель работает не от root. su-exec нужен entrypoint'у: он стартует от root ровно
 # затем, чтобы выровнять владельца смонтированного тома, и сразу сбрасывает
@@ -39,18 +29,10 @@ RUN set -eu; \
     adduser -S -D -H -u 10001 -G sekvyr -h /srv -s /sbin/nologin sekvyr; \
     su-exec nobody true
 
-# Trust the locally built APK only for this offline install. Public APK/key and
-# verifier are read-only build mounts; none are copied into runtime layers.
+# SQLite is the stock Alpine package. The build stops if the package is older than
+# the one with the fixes the panel needs or lost a compile option.
 RUN --network=none \
-    --mount=type=bind,from=sqlite-build,source=/out,target=/tmp/sqlite-artifacts,ro \
-    --mount=type=tmpfs,target=/tmp/sqlite-keys \
-    --mount=type=bind,source=backend/runtime/sqlite/verify-runtime.py,target=/tmp/verify-sqlite.py,ro \
-    set -eu; \
-    cd /tmp/sqlite-artifacts; \
-    sha256sum -c SHA256SUMS; \
-    cp sekvyr-sqlite-build.rsa.pub /tmp/sqlite-keys/; \
-    apk --no-network --keys-dir /tmp/sqlite-keys verify sqlite-libs-3.54.1-r1.apk; \
-    apk --no-network --keys-dir /tmp/sqlite-keys add /tmp/sqlite-artifacts/sqlite-libs-3.54.1-r1.apk; \
+    --mount=type=bind,source=backend/runtime/verify-sqlite.py,target=/tmp/verify-sqlite.py,ro \
     python /tmp/verify-sqlite.py
 
 WORKDIR /srv

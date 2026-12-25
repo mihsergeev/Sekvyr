@@ -13,7 +13,7 @@
 ARG BACKEND_IMAGE=ghcr.io/mihsergeev/sekvyr-backend@sha256:e6711c43b8136cffafbc4fb4c198bf6fc54a0ae92fddac8c366dcae144d4089c
 
 # Same base as the backend runtime stage.
-FROM python:3.12.16-alpine3.24@sha256:c5ba3deef00c7758561a0f03c26f44f10589263d40e732b8748e0d1f38f6dd89 AS runner
+FROM python:3.12.16-alpine3.25@sha256:3ed2b2d6f92e4b4fce1ae0ea0e6759f05799626387ec288962e947565ab7d3dc AS runner
 RUN pip install --no-cache-dir --root-user-action=ignore --target /opt/test-deps \
         pytest==9.2.0 pytest-asyncio==1.5.0 && \
     rm -rf /opt/test-deps/bin && \

@@ -229,9 +229,9 @@ jobs:
               echo "$image: labels of the base image"; exit 1
             fi
           done
-      - name: Exact SQLite build, unprivileged API and migrations, and entrypoint signals
+      - name: SQLite package, unprivileged API and migrations, and entrypoint signals
         run: |
-          for verifier in backend/runtime/sqlite/verify-runtime.py backend/runtime/verify-entrypoint.py; do
+          for verifier in backend/runtime/verify-sqlite.py backend/runtime/verify-entrypoint.py; do
             docker run --rm --network none --entrypoint python \
               --mount "type=bind,src=$PWD/$verifier,dst=/tmp/runtime-verifier.py,readonly" \
               sekvyr-backend /tmp/runtime-verifier.py
