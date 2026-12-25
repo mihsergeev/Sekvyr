@@ -59,6 +59,27 @@ esac''',
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
             self.assertEqual(len(list((root / "backups").glob("*.sql.sealed"))), 1)
 
+    def test_full_disk_is_named_as_the_reason(self):
+        # The error texts go to the same full disk and come out empty.
+        docker = '''case "$*" in
+    'compose ps') exit 0;;
+    'compose exec -T db pg_dump '*) printf 'fixture dump';;
+    'compose run '*) cat >/dev/null; exit 1;;
+    *) exit 99;;
+esac'''
+        for free, expected in ((12, "no space left on the disk"), (900000, "no reason was recorded")):
+            with self.subTest(free=free), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / "df").write_text(f"#!/bin/sh\necho head\necho 'disk 1 1 {free} 99% /'\n")
+                (root / "df").chmod(0o755)
+                result = self.run_backup(root, f"echo {FIXTURE_PASSWORD}", docker)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(expected, result.stderr)
+                self.assertNotIn("==>", result.stderr)
+                state = json.loads((root / "data/backup.json").read_text())
+                self.assertFalse(state["ok"])
+                self.assertIn(expected, state["detail"])
+
     def test_seals_in_the_running_backend(self):
         # A site may pin the backend to a fixed address. `compose run` then
         # cannot start a second copy on the same network, and every nightly

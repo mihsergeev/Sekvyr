@@ -197,8 +197,15 @@ STATUS=$?
 DUMP_RC="$(cat "$DEST/.pg_dump.rc" 2>/dev/null || echo 1)"
 set -e
 if [ "$STATUS" != "0" ] || [ "$DUMP_RC" != "0" ]; then
+    # Место меряем до уборки. Тексты ошибок пишутся на тот же диск, и на полном
+    # они пустые: причиной тогда назовем его, а не пустую строку.
+    free="$(df -Pk "$DEST" 2>/dev/null | awk 'NR==2 {print $4}')"
+    why="$(cat "$DEST/.pg_dump.err" "$DEST/.seal.err" 2>/dev/null | tail -c 300 | tr '\n' ' ')"
     rm -f "$DEST/$NAME.part" "$DEST/.pg_dump.rc"
-    fail "$(tail -c 300 "$DEST/.pg_dump.err" "$DEST/.seal.err" 2>/dev/null | tr '\n' ' ')"
+    if [ "${free:-999999}" -lt 10240 ]; then
+        why="$(msg "на диске с $DEST кончилось место (свободно ${free} КБ)" "no space left on the disk of $DEST (${free} KB free)")${why:+: $why}"
+    fi
+    fail "${why:-$(msg "дамп оборвался, причина не записана" "the dump broke off, no reason was recorded")}"
 fi
 rm -f "$DEST/.pg_dump.rc"
 
