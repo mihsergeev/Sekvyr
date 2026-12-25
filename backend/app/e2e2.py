@@ -26,6 +26,11 @@ ZERO = "0" * 64
 SCOPE = {"realm_id", "project_id", "environment_id", "view_id", "log_id"}
 UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 HASH = re.compile(r"^[0-9a-f]{64}$")
+# The closing quote is optional, so an unterminated string is taken whole and the scan
+# stays linear; json.loads refuses it afterwards.
+STRING = re.compile(r'"[^"\\]*+(?:\\.[^"\\]*+)*+"?', re.DOTALL)
+BRACKET = re.compile(r"[\[\]{}]")
+SURROGATE = re.compile("[\ud800-\udfff]")
 HEADER = SCOPE | {"protocol", "suite", "intent", "sequence", "previous_hash", "read_key_epoch", "publisher_policy_epoch", "publisher_key_id", "snapshot_salt", "entry_count", "action", "restored_from", "parents"}
 WRAP_CONTEXT = SCOPE | {"protocol", "read_key_epoch", "publisher_policy_epoch", "publisher_key_id", "recipient_fingerprint"}
 HEAD = SCOPE | {"format", "witness_epoch", "sequence", "envelope_hash", "read_key_epoch", "publisher_policy_epoch", "request_nonce", "witness_key_id", "floor_sequence", "floor_hash"}
@@ -109,25 +114,18 @@ def load(raw: bytes, maximum: int):
     try:
         text = raw.decode("utf-8", "strict")
         # Bound nesting and node expansion before json.loads can allocate a large tree.
-        quoted, escaped, depth, separators = False, False, 0, 0
-        for char in text:
-            if quoted:
-                if escaped:
-                    escaped = False
-                elif char == "\\":
-                    escaped = True
-                elif char == '"':
-                    quoted = False
-            elif char == '"':
-                quoted = True
-            elif char in "[{":
+        # Regular expressions and not a loop over characters: a snapshot can be 8 MiB,
+        # and the interpreter lock would be held all that time.
+        structure = STRING.sub("", text)
+        require(structure.count(",") + structure.count(":") <= 32768, "InvalidJSON")
+        require(sum(map(structure.count, "[]{}")) <= 32768, "InvalidJSON")
+        depth = 0
+        for bracket in BRACKET.finditer(structure):
+            if bracket.group() in "[{":
                 depth += 1
                 require(depth <= 16, "InvalidJSON")
-            elif char in "]}":
+            else:
                 depth -= 1
-            elif char in ",:":
-                separators += 1
-                require(separators <= 32768, "InvalidJSON")
         result = json.loads(text, object_pairs_hook=_pairs, parse_int=_number, parse_float=_no_float, parse_constant=_no_float)
     except (UnicodeError, ValueError, TypeError, RecursionError):
         raise Rejected("InvalidJSON") from None
@@ -138,7 +136,7 @@ def load(raw: bytes, maximum: int):
         nodes += 1
         require(nodes <= 16384 and depth <= 16, "InvalidJSON")
         if type(value) is str:
-            require(not any(0xD800 <= ord(c) <= 0xDFFF for c in value), "InvalidJSON")
+            require(SURROGATE.search(value) is None, "InvalidJSON")
         elif type(value) is dict:
             require(len(value) <= 64 and all(type(k) is str and k.isascii() and all(32 <= ord(c) <= 126 for c in k) for k in value), "InvalidJSON")
             for item in value.values():

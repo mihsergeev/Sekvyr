@@ -1,6 +1,7 @@
 """Explicit whole-view E2E2 storage API; no server plaintext or signing keys."""
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -34,7 +35,7 @@ async def body(request: Request, maximum: int):
         if size > maximum:
             reject("ResponseTooLarge", 413)
         raw.append(chunk)
-    return e2e2.load(b"".join(raw), maximum)
+    return await asyncio.to_thread(e2e2.load, b"".join(raw), maximum)
 
 
 def scope(view: E2E2View) -> dict:
@@ -107,7 +108,7 @@ async def snapshot(session, view, digest):
     row = await session.get(E2E2Envelope, digest)
     if row is None or row.view_id != view.id:
         reject("CanonicalSnapshotUnavailable", 404)
-    _, encoded, actual = e2e2.validate_envelope(row.canonical_envelope.encode(), scope(view), json.loads(view.publisher_keys), view.read_key_epoch, view.publisher_policy_epoch)
+    _, encoded, actual = await asyncio.to_thread(e2e2.validate_envelope, row.canonical_envelope.encode(), scope(view), json.loads(view.publisher_keys), view.read_key_epoch, view.publisher_policy_epoch)
     if actual != digest:
         reject("CanonicalSnapshotUnavailable", 409)
     return row, encoded
@@ -211,7 +212,7 @@ async def stage(view_id: str, request: Request, user: MaintainerUser, session: S
     await manage(session, user, view)
     data = await body(request, e2e2.MAX_ENVELOPE)
     view = await get_view(session, view_id, lock=True)
-    header, encoded, digest = e2e2.validate_envelope(e2e2.canonical(data), scope(view), json.loads(view.publisher_keys), view.read_key_epoch, view.publisher_policy_epoch)
+    header, encoded, digest = await asyncio.to_thread(e2e2.validate_envelope, e2e2.canonical(data), scope(view), json.loads(view.publisher_keys), view.read_key_epoch, view.publisher_policy_epoch)
     existing = await session.get(E2E2Envelope, digest)
     if existing is not None:
         if existing.view_id != view.id or existing.canonical_envelope != encoded.decode():
@@ -307,7 +308,7 @@ async def stage_rotation(view_id: str, request: Request, user: PanelAdminUser, s
     view = await get_view(session, view_id, lock=True)
     await manage(session, user, view)
     e2e2.require(type(data["readers"]) is list and len(data["readers"]) <= 32, "InvalidShape")
-    header, encoded, digest = e2e2.staged_envelope(e2e2.canonical(data["envelope"]), scope(view))
+    header, encoded, digest = await asyncio.to_thread(e2e2.staged_envelope, e2e2.canonical(data["envelope"]), scope(view))
     e2e2.require(e2e2.counter(header["read_key_epoch"]) >= e2e2.counter(view.read_key_epoch) and e2e2.counter(header["publisher_policy_epoch"]) >= e2e2.counter(view.publisher_policy_epoch), "AuthorityDowngrade", 409)
     existing = await session.get(E2E2Envelope, digest)
     if existing is not None:
@@ -366,7 +367,7 @@ async def project_rotation(view_id: str, request: Request, user: PanelAdminUser,
     if row is None or row.view_id != view.id:
         reject("CanonicalSnapshotUnavailable", 409)
     keys = {key["key_id"]: key["public_key"] for key in authority["publisher_keys"]}
-    header, _, actual = e2e2.validate_envelope(row.canonical_envelope.encode(), scope(view), keys, authority["read_key_epoch"], authority["publisher_policy_epoch"])
+    header, _, actual = await asyncio.to_thread(e2e2.validate_envelope, row.canonical_envelope.encode(), scope(view), keys, authority["read_key_epoch"], authority["publisher_policy_epoch"])
     e2e2.require(actual == snapshot_meta["envelope_hash"] and header["sequence"] == snapshot_meta["sequence"], "CanonicalSnapshotUnavailable", 409)
     candidates = list(await session.scalars(select(E2E2StagedReaderWrap).where(E2E2StagedReaderWrap.view_id == view.id, E2E2StagedReaderWrap.read_key_epoch == authority["read_key_epoch"], E2E2StagedReaderWrap.publisher_policy_epoch == authority["publisher_policy_epoch"]).limit(257)))
     e2e2.require(len(candidates) <= 256, "TooManyReaderCandidates", 409)
