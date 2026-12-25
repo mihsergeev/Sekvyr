@@ -142,7 +142,7 @@ mkdir -p /srv/caddy && cd /srv/caddy
 cat > compose.yml <<'YML'
 services:
   caddy:
-    image: ghcr.io/mihsergeev/sekvyr-caddy:1.2.5
+    image: ghcr.io/mihsergeev/sekvyr-caddy:1.2.6
     restart: unless-stopped
     logging:
       driver: json-file
@@ -294,7 +294,7 @@ caddy ни один скрипт не меняет: от него могут з�
 ```sh
 cd /srv/caddy
 cp compose.yml compose.yml.before
-image=ghcr.io/mihsergeev/sekvyr-caddy:1.2.5        # версия вашей панели
+image=ghcr.io/mihsergeev/sekvyr-caddy:1.2.6        # версия вашей панели
 docker pull "$image"
 digest=$(docker image inspect --format '{{index .RepoDigests 0}}' "$image" | cut -d@ -f2)
 sed -i -E "s#^( *image: ).*(caddy-docker-proxy|sekvyr-caddy).*#\1$image@$digest#" compose.yml

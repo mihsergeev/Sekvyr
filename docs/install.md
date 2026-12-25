@@ -143,7 +143,7 @@ mkdir -p /srv/caddy && cd /srv/caddy
 cat > compose.yml <<'YML'
 services:
   caddy:
-    image: ghcr.io/mihsergeev/sekvyr-caddy:1.2.5
+    image: ghcr.io/mihsergeev/sekvyr-caddy:1.2.6
     restart: unless-stopped
     logging:
       driver: json-file
@@ -295,7 +295,7 @@ Move to the released build once, and later repeat it with each new tag:
 ```sh
 cd /srv/caddy
 cp compose.yml compose.yml.before
-image=ghcr.io/mihsergeev/sekvyr-caddy:1.2.5        # the version of your panel
+image=ghcr.io/mihsergeev/sekvyr-caddy:1.2.6        # the version of your panel
 docker pull "$image"
 digest=$(docker image inspect --format '{{index .RepoDigests 0}}' "$image" | cut -d@ -f2)
 sed -i -E "s#^( *image: ).*(caddy-docker-proxy|sekvyr-caddy).*#\1$image@$digest#" compose.yml

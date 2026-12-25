@@ -3,7 +3,7 @@
 [Русская версия](kubernetes-architecture.ru.md) | [README](../README.md) | [Installation](../operator/docs/install.en.html) | [Operations and recovery](../operator/docs/operations.en.html)
 
 This is the E2E2 publication and delivery path for panel `1.1.0` or later
-and operator/chart `0.1.4`. Panel `1.0.3` and earlier do not provide this API,
+and operator/chart `0.1.5`. Panel `1.0.3` and earlier do not provide this API,
 and agent `1.0.3` does not gain E2E2 support from it.
 This architecture is not a production-ready HA or WORM guarantee.
 

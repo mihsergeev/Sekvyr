@@ -4,6 +4,100 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [1.2.6] - 2026-12-25
+
+A second review of the whole project after 1.2.5. No critical or high severity
+problems were found.
+
+### Security
+
+- A migration from Vault or Infisical checks the account, the role, the rights
+  and the approval threshold again after the source has answered. Before, keys
+  were written even if the access was taken away meanwhile. A slow source no
+  longer holds database connections and is cut off after 4 minutes.
+- In projects encrypted in the browser, the agent and the browser refuse the
+  password check string in place of a value: a compromised panel could have put
+  this known string into any key.
+- Names of environments you cannot see are no longer shown in version comments,
+  events and the answer of the spread request.
+- When a machine reads one folder, the audit log also says how many keys it can
+  read.
+- Any local user could stop the agent at its next update by locking its binary.
+  Fixed in agent 1.0.9.
+- The caddy image has the OpenTelemetry log SDK 1.47.0 (GHSA-q7gw-24fr-5p69).
+- The threat model says plainly that write access to the database is enough to
+  sign in as a person, and that second-factor keys are stored in plain text.
+
+### Fixed
+
+Interface:
+
+- Copying from a window works in browsers without clipboard access. Before, the
+  panel said "Copied" and the clipboard kept its old content.
+- A double click on "Approve" no longer approves the next change in the queue,
+  and approving asks for confirmation.
+- A failure in the background no longer closes a window with typed text. Refusals
+  are shown where you are working, and windows stay open until the server has
+  answered.
+- A nested window gets the focus, keyboard shortcuts are silent under an open
+  window, and "Back" closes the question of the page you leave.
+- A draft of a key that a colleague has deleted continues in the edit window.
+- Changing the parent of an environment refreshes its keys. The idle sign-out
+  follows the setting from other tabs.
+- Long names and tables fit on a phone.
+
+Data:
+
+- Deleting an inherited key that has no value of its own answers 404. Before, it
+  could hide the value of the parent.
+- Renaming a key in all environments cannot deadlock with a new environment.
+  Copying an environment no longer blocks the audit log.
+- The lists of servers, missing, idle and identical keys take the same number of
+  queries whatever their size.
+
+Agent 1.0.9:
+
+- A 404 from a proxy in front of the panel no longer erases the local copies of
+  values.
+- Values that hang cost a round two timeouts instead of one per application.
+- `sekvyr run` keeps its copy when the state directory of the service is
+  read-only. Network errors are printed without control characters.
+- Several agents on one server: stopping or removing one no longer takes the
+  files of the others. `--uninstall` also removes files written outside the
+  standard directories.
+
+Host scripts:
+
+- Rollback works while the previous backend restarts in a loop on the newer
+  schema.
+- An `update.sh` interrupted at any moment can simply be run again: it finishes a
+  container that was created but not started, and a full disk during the switch
+  brings the previous code back.
+- Backup files carry the server name and a random part, so copies of two panels
+  in one directory do not overwrite each other. Leftovers of interrupted runs are
+  removed.
+- `quickstart` says when the certificate is not there yet instead of "The panel
+  is ready", warns when cron is not installed, and refuses a directory cron could
+  not run.
+- `.env` with Windows line ends or repeated keys is read as Docker Compose reads
+  it.
+- `breakglass.py` works on Windows.
+
+### Changed
+
+- `latest` image tags stay on the highest published version.
+- The frontend is built with Vite 8.4.6.
+
+### Upgrade notes
+
+- There are no database migrations.
+- Agents update to 1.0.9 by themselves.
+- Backup names changed to
+  `sekvyr-<date>-<time>-<server>-<random>.sql.sealed`. Scripts that parse the
+  old name need a change; old files are read and rotated as before.
+- A running caddy is not changed by the update: see
+  [docs/install.md](docs/install.md), "Upgrading caddy".
+
 ## [1.2.5] - 2026-12-24
 
 A review of the whole project: access checks, the interface, data handling,

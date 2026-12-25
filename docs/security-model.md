@@ -387,12 +387,12 @@ how that rule is kept. Who can attack the panel and what stops them is in the
 
 ## Not there yet
 
-- **Production HA for the operator.** Operator/chart `0.1.4` with
-  `SekvyrSecret` and matching panel `1.2.5` are described in the
+- **Production HA for the operator.** Operator/chart `0.1.5` with
+  `SekvyrSecret` and matching panel `1.2.6` are described in the
   [installation guide](../operator/docs/install.en.html). Its HA profile is a
   trial: production WORM storage and independent fault domains are not
   provided. Panel `1.0.3` and earlier have no E2E2 API; the Kubernetes agent
-  image `1.0.8` does not use it.
+  image `1.0.9` does not use it.
 - **Switching an existing project to browser-side encryption.** For now it can
   be turned on only for an empty project: re-encrypting live values in the
   browser is not done yet.
