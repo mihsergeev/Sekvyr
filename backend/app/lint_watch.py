@@ -20,7 +20,7 @@ import asyncio
 import logging
 from datetime import date, datetime, timedelta, timezone
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import alerts, lint, secrets_store
@@ -137,6 +137,18 @@ async def _live_envs(session: AsyncSession, env_ids: set[int]) -> set[int]:
     if not env_ids:
         return set()
     return set(await session.scalars(select(Environment.id).where(Environment.id.in_(env_ids))))
+
+
+async def forget_expiry(session: AsyncSession, env_id: int, path: str, name: str) -> None:
+    """Срок сменили: напоминание о прежнем не считается."""
+    await session.execute(
+        delete(LintSeen).where(
+            LintSeen.environment_id == env_id,
+            LintSeen.path == path,
+            LintSeen.name == name,
+            LintSeen.code == EXPIRY_CODE,
+        )
+    )
 
 
 async def sweep_expiry(session_factory) -> int:

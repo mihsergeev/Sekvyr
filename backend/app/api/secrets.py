@@ -20,7 +20,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 
-from app import access, alerts, audit, crypto, lint, roles, secrets_store
+from app import access, alerts, audit, crypto, lint, lint_watch, roles, secrets_store
 from app.audit import to_utc
 from app.config import get_settings
 from app.deps import BoxDep, CurrentUser, MaintainerUser, SessionDep, UnsealedBox, get_unsealed_box, peer_ip
@@ -718,6 +718,10 @@ async def secret_meta(
 
     await secrets_store.lock_secret(session, secret)
     secret.note = body.note.strip()[:200]
+    if (to_utc(secret.expires_at) if secret.expires_at else None) != when:
+        # О прежнем сроке могли уже напомнить, а отметка об этом не знает даты:
+        # с ней о новом сроке не сказали бы ни разу.
+        await lint_watch.forget_expiry(session, env_id, secret.path, secret.name)
     secret.expires_at = when
     await audit.record(
         session,
@@ -961,12 +965,13 @@ async def check_values(
     }
 
     out: list[NoteOut] = []
+    memo: dict = {}
     readable = [
         secret
-        for secret, _level in await secrets_store.effective_list(session, env_id)
+        for secret, _level in await secrets_store.effective_list(session, env_id, memo)
         if can_read(secret.path)
     ]
-    plain = await secrets_store.values_of(session, box, env_id, only={secret.id for secret in readable})
+    plain = await secrets_store.values_of(session, box, env_id, memo, only={secret.id for secret in readable})
     for secret in readable:
         value = plain.get((secret.path, secret.name))
         if value is None:
@@ -1099,18 +1104,19 @@ async def diff_environments(
 
     # Состав берем по списку ключей, значения - пачкой и только если их вообще
     # разрешено читать: сравнение состава работает и у запертой панели.
+    memo: dict = {}
     here_keys = {
         (secret.path, secret.name)
-        for secret, _level in await secrets_store.effective_list(session, env_id)
+        for secret, _level in await secrets_store.effective_list(session, env_id, memo)
         if list_here(secret.path)
     }
     there_keys = {
         (secret.path, secret.name)
-        for secret, _level in await secrets_store.effective_list(session, other)
+        for secret, _level in await secrets_store.effective_list(session, other, memo)
         if list_there(secret.path)
     }
-    here_values = await secrets_store.values_of(session, box, env_id) if unsealed else {}
-    there_values = await secrets_store.values_of(session, box, other) if unsealed else {}
+    here_values = await secrets_store.values_of(session, box, env_id, memo) if unsealed else {}
+    there_values = await secrets_store.values_of(session, box, other, memo) if unsealed else {}
 
     rows: list[DiffRow] = []
     same = 0
@@ -1921,8 +1927,9 @@ async def read_all_values(
     env = await _guard_whole(session, user, env_id, access.READ)
     names: dict[int, str] = {}
     out: list[ValueRow] = []
-    plain = await secrets_store.values_of(session, box, env_id)
-    for secret, level in await secrets_store.effective_list(session, env_id):
+    memo: dict = {}
+    plain = await secrets_store.values_of(session, box, env_id, memo)
+    for secret, level in await secrets_store.effective_list(session, env_id, memo):
         if level != env_id and level not in names:
             names[level] = await _parent_label(session, user, env, level)
         value = plain.get((secret.path, secret.name))

@@ -360,14 +360,17 @@ async def values_of(
     # всего окружения, а /lint называл его тому, кому папку читать нельзя.
     if only is not None:
         rows = [(secret, level) for secret, level in rows if secret.id in only]
-    versions = await current_versions(session, [secret.id for secret, _ in rows])
+    # Версии - те самые, по которым составлен список. Прочитанные вторым запросом,
+    # они расходились с ним: ключ, который в этот миг переопределили или вернули
+    # родителю, не находился ни на одном уровне, и приложение получало ответ 200
+    # без него.
+    levels = memo["levels"]
+    versions = {secret.id: levels[level][1].get(secret.id) for secret, level in rows}
     keys: dict[tuple[int, int], bytes] = memo.setdefault("keys", {})
     opened: dict[int, str] = memo.setdefault("plain", {})
     out: dict[tuple[str, str], str] = {}
     for secret, _level in rows:
         version = versions.get(secret.id)
-        # Переопределение могли снять между списком и версиями: у такой версии
-        # нет шифротекста, как и у удаления.
         if version is None or version.deleted or version.inherits:
             continue
         if version.id in opened:
@@ -827,6 +830,10 @@ async def delete_secret(
     """Удаление - версия без значения. Ключ пропадает из выдачи, но история
     остается, и вернуть его можно откатом."""
     await lock_secret(session, secret)
+    # Маршрут смотрел до блокировки. Если за это время ключ отдали родителю,
+    # пометка удаления закрыла бы родительское значение.
+    if secret.deleted or await current_version(session, secret) is None:
+        raise SecretNotFound("секрет удалён или не имеет версий")
     return await _add_version(
         session,
         box,
@@ -1887,6 +1894,31 @@ async def resolve(
     return None
 
 
+async def _level(
+    session: AsyncSession, env_id: int
+) -> tuple[list[Secret], dict[int, SecretVersion]]:
+    """Ключи одного окружения и их действующие версии одним запросом.
+
+    Именно одним: при каждом запросе база показывает то, что закоммичено к его
+    началу. Ключи и версии пачками по 500 посреди импорта давали смесь прежних
+    значений с новыми, и копия окружения сохраняла эту смесь навсегда."""
+    rows: dict[int, Secret] = {}
+    versions: dict[int, SecretVersion] = {}
+    for secret, version in await session.execute(
+        select(Secret, SecretVersion)
+        .outerjoin(
+            SecretVersion,
+            (SecretVersion.secret_id == Secret.id) & (SecretVersion.status == STATUS_CURRENT),
+        )
+        .where(Secret.environment_id == env_id)
+        .order_by(Secret.id, SecretVersion.version)
+    ):
+        rows[secret.id] = secret
+        if version is not None:
+            versions[secret.id] = version  # старшая перекрывает, как в current_version
+    return list(rows.values()), versions
+
+
 async def effective_list(
     session: AsyncSession, env_id: int, memo: dict | None = None
 ) -> list[tuple[Secret, int]]:
@@ -1901,10 +1933,7 @@ async def effective_list(
     )
     for level in await env_chain(session, env_id):
         if level not in levels:
-            rows = list(
-                await session.scalars(select(Secret).where(Secret.environment_id == level))
-            )
-            levels[level] = (rows, await current_versions(session, [secret.id for secret in rows]))
+            levels[level] = await _level(session, level)
         rows, versions = levels[level]
         for secret in rows:
             key = (secret.path, secret.name)

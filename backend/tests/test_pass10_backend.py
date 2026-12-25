@@ -13,7 +13,9 @@ async def _put(client, h, env, name, value, path="/"):
 
 async def test_reading_a_whole_env_survives_a_key_deleted_meanwhile(client: httpx.AsyncClient, owner_headers, env_id, monkeypatch):
     """Ключ удалили между списком и чтением значений: агент, /values и
-    /export получают окружение без него, а не 404 на все окружение."""
+    /export получают окружение, а не 404 на все окружение. Набор - на момент
+    списка: собранный из двух чтений, он терял и живые ключи
+    (test_pass14_data)."""
     h = owner_headers
     await _put(client, h, env_id, "A", "1")
     await _put(client, h, env_id, "GONE", "2")
@@ -33,7 +35,9 @@ async def test_reading_a_whole_env_survives_a_key_deleted_meanwhile(client: http
         gate.release.set()
         res = await task
         assert getattr(res, "status_code", res) == 200, (name, getattr(res, "text", res))
-        assert "GONE" not in res.text, name
+        # /values строит список уже после удаления, остальные - до него.
+        names = {"A"} if name == "values" else {"A", "GONE"}
+        assert {key for key in ("A", "GONE") if key in res.text} == names, name
 
 
 # --- временные права -------------------------------------------------------------

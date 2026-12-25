@@ -752,9 +752,11 @@ async def read_secrets(
     can_read = await machines.place_check(
         session, machine, access.READ, environment.project_id, environment.id
     )
+    # Список и значения - из одного снимка: см. values_of.
+    memo: dict = {}
     readable = [
         secret
-        for secret, _level in await secrets_store.effective_list(session, environment.id)
+        for secret, _level in await secrets_store.effective_list(session, environment.id, memo)
         if can_read(secret.path)
     ]
     if folder is None:
@@ -765,7 +767,7 @@ async def read_secrets(
     # окружение на 5000 ключей отдавалось агенту 5-6 с, а шесть агентов разом
     # упирались в его таймаут.
     plain = await secrets_store.values_of(
-        session, box, environment.id, only={secret.id for secret in effective}
+        session, box, environment.id, memo, only={secret.id for secret in effective}
     )
     for secret in effective:
         value = plain.get((secret.path, secret.name))
