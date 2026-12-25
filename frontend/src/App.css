@@ -625,6 +625,11 @@ select:focus {
   }
 }
 
+/* Отступ - высота прилипших кнопок: прокрутка не прячет отказ под ними. */
+.form-alert {
+  scroll-margin-bottom: 4.5rem;
+}
+
 .dialog-actions {
   position: sticky;
   bottom: -1.25rem;

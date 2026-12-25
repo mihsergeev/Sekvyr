@@ -113,8 +113,16 @@ function errorText(body: unknown, status: number): string {
   // Сервер отвечает по-русски, английский интерфейс переводит у себя.
   if (typeof detail === 'string') return serverText(detail)
   if (Array.isArray(detail) && detail.length) {
-    const first = detail[0] as { msg?: string; loc?: unknown[] }
+    const first = detail[0] as { msg?: string; loc?: unknown[]; type?: string }
     const field = Array.isArray(first.loc) ? first.loc[first.loc.length - 1] : ''
+    // Предел есть только в тексте: ctx сервер не отдает, в нем бывает присланное.
+    const n = first.msg?.match(/\d+/)?.[0]
+    if (n && first.type === 'string_too_long') {
+      return tr('Поле {field}: не длиннее {n} символов', { field: String(field), n })
+    }
+    if (n && first.type === 'string_too_short') {
+      return tr('Поле {field}: не короче {n} символов', { field: String(field), n })
+    }
     if (first.msg) return field ? `${field}: ${first.msg}` : first.msg
   }
   // Пустой 502-504 отдает прокси, за которым панели нет: перезапуск или
@@ -172,11 +180,26 @@ export async function api<T>(
   if (session?.token) headers['Authorization'] = `Bearer ${session.token}`
 
   const res = await reach(path, { ...options, headers }, session)
-  const body = res.status === 204 ? undefined : await res.json().catch(() => null)
+  let broken = false
+  const body = res.status === 204 ? undefined : await res.json().catch((e: unknown) => {
+    if (e instanceof DOMException && e.name === 'AbortError') throw e
+    broken = true
+    return null
+  })
   if (session) requireCurrentSession(session)
   if (!res.ok) {
     if (session) sessionGone(res.status, session.token)
     throw new ApiError(errorText(body, res.status), res.status, body)
+  }
+  // Связь оборвалась посреди тела, или вместо панели ответил прокси. Раньше
+  // наружу уходил null под видом данных, и страница падала вместе с черновиками.
+  if (broken) {
+    throw new ApiError(
+      (options.method ?? 'GET') === 'GET'
+        ? tr('Нет связи с панелью: проверьте сеть и повторите')
+        : tr('Ответ панели не дошел целиком. Обновите страницу и проверьте, записалось ли'),
+      0,
+    )
   }
   return body as T
 }

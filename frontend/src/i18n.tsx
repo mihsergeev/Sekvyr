@@ -79,6 +79,11 @@ const EN: Record<string, string> = {
   'Нет связи с панелью': 'No connection to the panel',
   'Нет связи с панелью: проверьте сеть и повторите':
     'No connection to the panel: check the network and try again',
+  'Ответ панели не дошел целиком. Обновите страницу и проверьте, записалось ли':
+    'The panel response was cut off. Reload the page and check whether the change was saved',
+  'Поле {field}: не длиннее {n} символов': 'Field {field}: at most {n} characters',
+  'Поле {field}: не короче {n} символов': 'Field {field}: at least {n} characters',
+  'Сначала закройте открытое окно': 'Close the open window first',
   'Панель не отвечает (HTTP {code}): повторите чуть позже':
     'The panel is not answering (HTTP {code}): try again a little later',
   'Слишком много данных за один раз: разделите их на части':

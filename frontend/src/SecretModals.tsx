@@ -19,6 +19,7 @@ import {
   type SecretVersion,
   versionConflict,
 } from './api'
+import { FormAlert } from './FormAlert'
 import { copyToClipboard, forgetLater } from './clipboard'
 import { diffCounts, lineDiff, type DiffLine } from './diff'
 import { useDialogs } from './Dialogs'
@@ -318,7 +319,11 @@ export function SecretEditor({
             placeholder={t('зачем меняем — это останется в истории')}
           />
         </label>
-        {error && <p className="form-error">{error}</p>}
+        {error && (
+          <FormAlert key={error}>
+            <p className="form-error">{error}</p>
+          </FormAlert>
+        )}
         {clash && (
           <div className="stack-tight">
             <p className="muted small">
@@ -541,7 +546,11 @@ export function HistoryModal({
         <h3>
           {t('История')}: {secret.name}
         </h3>
-        {error && <p className="form-error">{error}</p>}
+        {error && (
+          <FormAlert key={error}>
+            <p className="form-error">{error}</p>
+          </FormAlert>
+        )}
         <p className="muted small">{t('Строка разворачивается: видно, что именно поменялось.')}</p>
         {/* Строками, а не таблицей: пять колонок с кнопкой в последней ячейке
             разъезжались на длинных комментариях, а прокрутка внутри прокрутки
@@ -691,12 +700,17 @@ export function ImportModal({
   onDone: () => void
 }) {
   const { t } = useI18n()
-  const [text, setText] = useState('')
+  const [text, putText] = useState('')
   const [path, setPath] = useState('/')
   const [overwrite, setOverwrite] = useState(false)
   const [result, setResult] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  // Новый текст - новый импорт: итог прежнего к нему не относится.
+  const setText = (next: string) => {
+    putText(next)
+    setResult('')
+  }
   // Вставленный и еще не импортированный текст: Escape спрашивает.
   const leave = useLeave(Boolean(text.trim()) && !result, onClose, busy)
   useEscape(leave)
@@ -784,7 +798,11 @@ export function ImportModal({
         <p className="muted small">
           {t('По умолчанию существующие ключи не перезаписываются.')}
         </p>
-        {error && <p className="form-error">{error}</p>}
+        {error && (
+          <FormAlert key={error}>
+            <p className="form-error">{error}</p>
+          </FormAlert>
+        )}
         {result && <p className="muted small">{result}</p>}
         <div className="row-actions dialog-actions">
           <button className="ghost" onClick={leave} disabled={busy}>
@@ -1219,11 +1237,15 @@ export function BulkEditModal({
           </div>
         )}
 
-        {error && <p className="form-error">{error}</p>}
+        {error && (
+          <FormAlert key={error}>
+            <p className="form-error">{error}</p>
+          </FormAlert>
+        )}
         {result && <p className="muted small">{result}</p>}
 
         {staleRows.length > 0 && (
-          <div className="stack-tight">
+          <FormAlert key={staleRows.map(id).join()}>
             <p className="form-error">
               {t('Эти ключи изменили, пока вы правили, и ваши правки в них не записаны:')}{' '}
               <span className="mono">{staleRows.map((row) => row.name).join(', ')}</span>
@@ -1258,7 +1280,7 @@ export function BulkEditModal({
                   </div>
                 )
               })}
-          </div>
+          </FormAlert>
         )}
 
         <div className="row-actions dialog-actions">
@@ -1315,11 +1337,14 @@ export function SpreadModal({
   onDone: () => void
 }) {
   const { t } = useI18n()
-  useEscape(onClose)
   const [picked, setPicked] = useState<Record<number, boolean>>({})
   const [rows, setRows] = useState<SpreadResult[] | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+
+  // Пока идет запись, окно не закрыть: отказ после этого показать негде.
+  const leave = useLeave(busy, onClose, busy)
+  useEscape(leave)
 
   const chosen = targets.filter((env) => picked[env.id]).map((env) => env.id)
 
@@ -1399,10 +1424,14 @@ export function SpreadModal({
           </div>
         )}
 
-        {error && <p className="form-error">{error}</p>}
+        {error && (
+          <FormAlert key={error}>
+            <p className="form-error">{error}</p>
+          </FormAlert>
+        )}
 
         <div className="row-actions dialog-actions">
-          <button className="ghost" onClick={onClose}>
+          <button className="ghost" onClick={leave} disabled={busy}>
             {rows === null ? t('Отмена') : t('Закрыть')}
           </button>
           {rows === null && (

@@ -2,6 +2,7 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -11,8 +12,10 @@ import { isCurrentSession, requireCurrentSession, sessionStamp } from './api'
 import { ComboInput } from './ComboInput'
 import { LONG_LIST, PickInput } from './PickInput'
 import { copyToClipboard, forgetLater } from './clipboard'
+import { FormAlert } from './FormAlert'
 import { EyeIcon, EyeOffIcon } from './icons'
 import { useI18n } from './i18n'
+import { holdLeave } from './leave'
 import { ModalBackdrop } from './ModalBackdrop'
 import { useEscape } from './useEscape'
 
@@ -81,7 +84,9 @@ type ConfirmOptions = {
 type Dialogs = {
   ask: (options: AskOptions) => Promise<Record<string, string> | null>
   confirm: (options: ConfirmOptions) => Promise<boolean>
-  notify: (title: string, text?: string) => Promise<boolean>
+  /** once - в тексте то, что второй раз не покажут: секрет, команда с токеном.
+   *  Такое окно ждет, пока закроют открытое, и не уходит по "назад". */
+  notify: (title: string, text?: string, once?: boolean) => Promise<boolean>
   /** Сообщение "готово", которое не требует ответа: всплывает и уходит само.
    *  Модальное окно ради "скопировано" отнимает у человека лишний клик.
    *  action - кнопка при сообщении, например "Вернуть" после удаления. */
@@ -91,6 +96,8 @@ type Dialogs = {
   dismiss: () => void
   /** Открыто ли окно вопроса прямо сейчас. */
   isOpen: () => boolean
+  /** Дождаться, пока окна вопроса на экране не будет. */
+  whenClosed: () => Promise<void>
   /** Закрыть окно как отмену, а сообщения оставить. */
   cancel: () => void
 }
@@ -102,6 +109,7 @@ const DialogContext = createContext<Dialogs>({
   toast: () => {},
   dismiss: () => {},
   isOpen: () => false,
+  whenClosed: async () => {},
   cancel: () => {},
 })
 
@@ -112,8 +120,10 @@ type Toast = { id: number; text: string; action?: ToastAction }
 type State =
   | { kind: 'ask'; options: AskOptions }
   | { kind: 'confirm'; options: ConfirmOptions }
-  | { kind: 'notify'; options: ConfirmOptions }
+  | { kind: 'notify'; options: ConfirmOptions; once?: boolean }
   | null
+
+type Once = { title: string; text?: string; done: (value: boolean) => void }
 
 // Строки, которые набирают в терминале. Их отличают не "по смыслу", а по
 // первому слову: этого хватает и не требует от вызывающего кода разметки.
@@ -200,14 +210,40 @@ export function DialogProvider({ children }: { children: ReactNode }) {
   // помечает ошибкой другое, открытое после (dismiss при конце сессии).
   const serial = useRef(0)
 
+  // Одноразовое: то, что на экране, и то, что ждет закрытия другого окна.
+  const onceOpen = useRef<Once | null>(null)
+  const onceNext = useRef<Once[]>([])
+  const waiters = useRef<(() => void)[]>([])
+
+  const showOnce = useCallback((item: Once) => {
+    onceOpen.current = item
+    resolve.current = item.done as (value: unknown) => void
+    serial.current += 1
+    setSending(false)
+    setFailure('')
+    setState({ kind: 'notify', options: { title: item.title, text: item.text }, once: true })
+  }, [])
+
   const finish = useCallback((value: unknown) => {
     resolve.current?.(value)
     resolve.current = null
+    onceOpen.current = null
     serial.current += 1
     setState(null)
     setValues({})
     setFailure('')
     setSending(false)
+    const next = onceNext.current.shift()
+    if (next) showOnce(next)
+    else waiters.current.splice(0).forEach((go) => go())
+  }, [showOnce])
+
+  // Вытесненное окно - отмена: его вызвавший иначе ждал бы вечно. Одноразовое
+  // не отменяется, а возвращается следом.
+  const displace = useCallback(() => {
+    if (onceOpen.current) onceNext.current.unshift(onceOpen.current)
+    else resolve.current?.(null)
+    onceOpen.current = null
   }, [])
 
   const push = useCallback((text: string, action: ToastAction | undefined, ms: number) => {
@@ -218,11 +254,18 @@ export function DialogProvider({ children }: { children: ReactNode }) {
 
   const isOpen = useCallback(() => resolve.current !== null, [])
 
+  const whenClosed = useCallback(
+    () => new Promise<void>((done) => {
+      if (resolve.current) waiters.current.push(done)
+      else done()
+    }),
+    [],
+  )
+
   const ask = useCallback<Dialogs['ask']>(
     (options) =>
       new Promise((done) => {
-        // Вытесненное окно - отмена: его вызвавший иначе ждал бы вечно.
-        resolve.current?.(null)
+        displace()
         resolve.current = done as (value: unknown) => void
         serial.current += 1
         setSending(false)
@@ -233,25 +276,30 @@ export function DialogProvider({ children }: { children: ReactNode }) {
         setFailure('')
         setState({ kind: 'ask', options })
       }),
-    [],
+    [displace],
   )
 
   const confirm = useCallback<Dialogs['confirm']>(
     (options) =>
       new Promise((done) => {
-        resolve.current?.(null)
+        displace()
         resolve.current = done as (value: unknown) => void
         serial.current += 1
         setSending(false)
         setFailure('')
         setState({ kind: 'confirm', options })
       }),
-    [],
+    [displace],
   )
 
   const notify = useCallback<Dialogs['notify']>(
-    (title, text) =>
+    (title, text, once) =>
       new Promise((done) => {
+        if (once) {
+          if (resolve.current) onceNext.current.push({ title, text, done })
+          else showOnce({ title, text, done })
+          return
+        }
         if (resolve.current) {
           // Отказ действия, начатого раньше, не закрывает окно, в котором
           // человек уже набирает другое.
@@ -265,7 +313,7 @@ export function DialogProvider({ children }: { children: ReactNode }) {
         setFailure('')
         setState({ kind: 'notify', options: { title, text } })
       }),
-    [push],
+    [push, showOnce],
   )
 
   const cancel = useCallback(() => {
@@ -273,6 +321,7 @@ export function DialogProvider({ children }: { children: ReactNode }) {
   }, [finish])
 
   const dismiss = useCallback(() => {
+    onceNext.current.splice(0).forEach((item) => item.done(false))
     cancel()
     setToasts([])
   }, [cancel])
@@ -282,6 +331,23 @@ export function DialogProvider({ children }: { children: ReactNode }) {
     // кнопкой дольше: за три секунды "Вернуть" не успевают даже найти глазами.
     push(text, action, action ? 15_000 : 3000)
   }, [push])
+
+  // "Назад" при одноразовом секрете, отправке или набранном: вопрос поверх
+  // вытеснил бы само окно, поэтому переход отменяется, а окно остается.
+  const keep =
+    sending ||
+    (state?.kind === 'notify' && Boolean(state.once)) ||
+    (state?.kind === 'ask' &&
+      state.options.fields.some((f) => (values[f.name] ?? '') !== (f.value ?? '')))
+  useEffect(() => {
+    if (!keep) return
+    return holdLeave(async () => {
+      // Окно уже сняли (выход, конец сессии), а отрисовка еще не прошла.
+      if (!isOpen()) return true
+      push(t('Сначала закройте открытое окно'), undefined, 3000)
+      return false
+    })
+  }, [keep, isOpen, push, t])
 
   // Пока идет отправка, Escape остается у окна и ничего не делает: снять окно
   // со стопки значило отдать Escape окну под ним, и закрывалось оно, а
@@ -346,8 +412,8 @@ export function DialogProvider({ children }: { children: ReactNode }) {
   )
 
   const dialogs = useMemo(
-    () => ({ ask, confirm, notify, toast, dismiss, isOpen, cancel }),
-    [ask, confirm, notify, toast, dismiss, isOpen, cancel],
+    () => ({ ask, confirm, notify, toast, dismiss, isOpen, whenClosed, cancel }),
+    [ask, confirm, notify, toast, dismiss, isOpen, whenClosed, cancel],
   )
   return (
     <DialogContext.Provider value={dialogs}>
@@ -556,7 +622,11 @@ export function DialogProvider({ children }: { children: ReactNode }) {
                 </label>
               ))}
 
-            {failure && <p className="form-error">{failure}</p>}
+            {failure && (
+              <FormAlert key={failure}>
+                <p className="form-error">{failure}</p>
+              </FormAlert>
+            )}
 
             <div className="row-actions dialog-actions">
               {state.kind !== 'notify' && (
@@ -613,8 +683,8 @@ export function useDialogs(): Dialogs {
       async confirm(options) {
         return current() && await dialogs.confirm(options) && current()
       },
-      async notify(title, message) {
-        return current() && await dialogs.notify(title, message) && current()
+      async notify(title, message, once) {
+        return current() && await dialogs.notify(title, message, once) && current()
       },
       toast(message, action) {
         if (current()) dialogs.toast(message, action && {

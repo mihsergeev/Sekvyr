@@ -11,7 +11,7 @@ import {
   sections,
   type ConfigEntry,
 } from './configTree'
-import { useI18n } from './i18n'
+import { plural, useI18n } from './i18n'
 import { HIDE_AFTER_MS } from './SecretModals'
 import { ModalBackdrop } from './ModalBackdrop'
 import { useEscape } from './useEscape'
@@ -238,7 +238,7 @@ export function ConfigViewModal({
               </p>
             )}
             <p className="muted small">
-              {entries.length} {t('ключей')}
+              {entries.length} {plural(entries.length, [t('ключ'), t('ключа'), t('ключей')])}
               {inherited > 0 && ` · ${inherited} ${t('из родительского окружения')}`}
             </p>
             {twice.length > 0 && (

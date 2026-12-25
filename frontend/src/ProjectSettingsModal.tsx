@@ -18,6 +18,7 @@ import {
   type Permissions,
   type Project,
 } from './api'
+import { FormAlert } from './FormAlert'
 import { ComboInput } from './ComboInput'
 import { useAuth } from './auth'
 import { useDialogs } from './Dialogs'
@@ -539,7 +540,11 @@ export function ProjectSettingsModal({
           </>
         )}
 
-        {error && <p className="form-error">{error}</p>}
+        {error && (
+          <FormAlert key={error}>
+            <p className="form-error">{error}</p>
+          </FormAlert>
+        )}
         {note && <p className="muted small">{note}</p>}
 
         <div className="row-actions dialog-actions">

@@ -249,7 +249,7 @@ export function EnvironmentPage({
 }) {
   const { t, lang } = useI18n()
   const auth = useAuth()
-  const { ask, confirm, notify, toast } = useDialogs()
+  const { ask, confirm, notify, toast, isOpen, whenClosed } = useDialogs()
   const [can, setCan] = useState<Permissions>(NOTHING)
   const [rows, setRows] = useState<SecretRow[]>([])
   // Пришел ли список хоть раз: до этого пустой список - не "ключей нет", и
@@ -409,11 +409,31 @@ export function EnvironmentPage({
     }
   }
 
-  // Что на экране сейчас: перечитывание списка сверяется с этим.
-  const onScreen = useRef({ opened, rows, modal })
-  onScreen.current = { opened, rows, modal }
   // Ключи, которые удалили или перенесли здесь же: их черновик человек бросил сам.
   const removed = useRef(new Set<string>())
+  // Удалил кто-то другой: набранное продолжается в окне правки, как при любом
+  // другом расхождении версий, а не пропадает молча. По одному: следующий
+  // черновик ждет, пока закроют окно предыдущего или открытый вопрос.
+  const [lost, setLost] = useState<SecretRow[]>([])
+  const onScreen = useRef({ opened, rows, modal, lost })
+  onScreen.current = { opened, rows, modal, lost }
+  useEffect(() => {
+    const [secret] = lost
+    if (modal || !secret) return
+    let alive = true
+    void whenClosed().then(() => {
+      if (!alive) return
+      const id = key(secret)
+      const row = onScreen.current.opened[id]
+      setLost((prev) => prev.filter((one) => key(one) !== id))
+      setOpened((prev) => Object.fromEntries(Object.entries(prev).filter(([one]) => one !== id)))
+      if (!row) return
+      const value =
+        row.json && !jsonProblem(row.draft) ? compactJson(row.draft) : fromField(row.value, row.draft)
+      setModal({ kind: 'edit', secret, resume: { value, version: row.version, current: 0 } })
+    })
+    return () => { alive = false }
+  }, [lost, modal, whenClosed])
 
   const reload = useCallback(async () => {
     try {
@@ -428,22 +448,19 @@ export function EnvironmentPage({
       // а черновик от нее спрашивал бы "Уйти, не сохранив?" про невидимое.
       const here = new Set(secrets.map(key))
       const seen = onScreen.current
-      // Удалил кто-то другой: набранное продолжается в окне правки, как при
-      // любом другом расхождении версий, а не пропадает молча. Окно занято -
-      // черновик ждет следующего обновления.
-      const orphans = Object.entries(seen.opened).filter(
-        ([id, row]) => !here.has(id) && edited(row) && !removed.current.has(id),
-      )
-      const [orphan] = seen.modal ? [] : orphans
-      const waits = new Set(orphans.map(([id]) => id))
-      if (orphan) waits.delete(orphan[0])
-      const secret = orphan && seen.rows.find((row) => key(row) === orphan[0])
-      if (orphan && secret) {
-        const [, row] = orphan
-        const value =
-          row.json && !jsonProblem(row.draft) ? compactJson(row.draft) : fromField(row.value, row.draft)
-        setModal({ kind: 'edit', secret, resume: { value, version: row.version, current: 0 } })
-      }
+      const gone = seen.rows.filter((row) => {
+        const id = key(row)
+        const open = seen.opened[id]
+        return open && !here.has(id) && edited(open) && !removed.current.has(id)
+      })
+      const waits = new Set(gone.map(key))
+      // Ждущие с прошлого раза в списке уже не значатся. Вернувшийся ключ
+      // снова виден своей строкой.
+      setLost((prev) => [
+        ...prev.filter((row) => !here.has(key(row)) && !waits.has(key(row))),
+        ...gone,
+      ])
+      for (const row of onScreen.current.lost) waits.add(key(row))
       setOpened((prev) =>
         Object.keys(prev).every((id) => here.has(id) || waits.has(id))
           ? prev
@@ -651,14 +668,12 @@ export function EnvironmentPage({
           optional: true,
         },
       ],
+      // Дата не того вида или занятое имя - ответ в окне, набранное на месте.
+      send: async (a) => {
+        await setSecretMeta(envId, row.name, row.path, a.note.trim(), a.expires.trim())
+      },
     })
-    if (!answer) return
-    try {
-      await setSecretMeta(envId, row.name, row.path, answer.note.trim(), answer.expires.trim())
-      await reload()
-    } catch (e) {
-      await refuse(e)
-    }
+    if (answer) await reload()
   }
 
   /** Где еще в панели лежит ровно это же значение. */
@@ -756,6 +771,9 @@ export function EnvironmentPage({
       // Свежий показ - полный срок: старый таймер строки, если остался, снят.
       // Новый ставит эффект над opened.
       clearHide(id)
+      // Ключ снова на месте ("Вернуть", завели заново): новый черновик уже не
+      // тот, что бросили удалением.
+      removed.current.delete(id)
       setOpened((prev) => ({
         ...prev,
         [id]: {
@@ -944,8 +962,10 @@ export function EnvironmentPage({
       setOpened((prev) => (prev[id] ? { ...prev, [id]: { ...prev[id], busy: false } } : prev))
       // Ключ успели изменить: в строке не сравнить и не выбрать, поэтому
       // правка уходит в окно, где видно разницу и можно перезаписать.
+      // Другое окно уже открыто - правка ждет в строке, отказ виден там же, а
+      // повторное "Сохранить" откроет сравнение.
       const clash = versionConflict(e)
-      if (clash) {
+      if (clash && !isOpen() && !onScreen.current.modal) {
         setModal({
           kind: 'edit',
           secret,
@@ -1047,27 +1067,37 @@ export function EnvironmentPage({
   async function moveChosen() {
     const rows = chosen()
     if (rows.length === 0) return
+    const left = rows.filter((row) => !row.inherited_from)
     const answer = await ask({
       title: t('Перенести в папку'),
       text: t('Меняется только путь ключей, значения и история сохраняются.'),
       submit: t('Перенести'),
       fields: [{ name: 'path', label: t('Папка'), value: rows[0].path, placeholder: '/infra' }],
+      send: async (a) => {
+        const target = a.path.trim() || '/'
+        try {
+          while (left.length > 0) {
+            const row = left[0]
+            const done = await renameSecret(envId, {
+              name: row.name,
+              path: row.path,
+              new_name: row.name,
+              new_path: target,
+            })
+            carry(key(row), key(done), done.version)
+            left.shift()
+          }
+        } catch (e) {
+          // Часть ключей могла переехать: список под окном это показывает, а
+          // повтор берется за оставшиеся.
+          void reload()
+          throw e
+        }
+      },
     })
     if (!answer) return
-    const target = answer.path.trim() || '/'
-    await act(async () => {
-      for (const row of rows) {
-        if (row.inherited_from) continue
-        const done = await renameSecret(envId, {
-          name: row.name,
-          path: row.path,
-          new_name: row.name,
-          new_path: target,
-        })
-        carry(key(row), key(done), done.version)
-      }
-      unpick()
-    })
+    unpick()
+    await reload()
   }
 
   async function deleteChosen() {
@@ -1211,9 +1241,11 @@ export function EnvironmentPage({
           placeholder: t('её увидит автор, и она останется в истории'),
         },
       ],
+      send: async (a) => {
+        await rejectSecret(envId, row.name, row.path, row.version, a.note)
+      },
     })
-    if (!answer) return
-    await act(() => rejectSecret(envId, row.name, row.path, row.version, answer.note))
+    if (answer) await reload()
   }
 
   // Сводка страницы. Четыре числа вместо разбега глазами по списку: сколько
@@ -2168,6 +2200,7 @@ export function EnvironmentPage({
                                       className="menu-item"
                                       onClick={async () => {
                                         setOpenMenu(null)
+                                        const out: { done?: Awaited<ReturnType<typeof renameSecret>> } = {}
                                         const answer = await ask({
                                           title: t('Переименовать ключ'),
                                           submit: t('Переименовать'),
@@ -2193,25 +2226,25 @@ export function EnvironmentPage({
                                                 ]
                                               : []),
                                           ],
+                                          send: async (a) => {
+                                            if (a.name === s.name && a.path === s.path) return
+                                            out.done = await renameSecret(envId, {
+                                              name: s.name,
+                                              path: s.path,
+                                              new_name: a.name.trim(),
+                                              new_path: a.path.trim() || '/',
+                                              everywhere: Boolean(a.everywhere),
+                                            })
+                                            carry(id, key(out.done), out.done.version)
+                                          },
                                         })
-                                        if (!answer || (answer.name === s.name && answer.path === s.path))
-                                          return
-                                        void act(async () => {
-                                          const done = await renameSecret(envId, {
-                                            name: s.name,
-                                            path: s.path,
-                                            new_name: answer.name.trim(),
-                                            new_path: answer.path.trim() || '/',
-                                            everywhere: Boolean(answer.everywhere),
-                                          })
-                                          carry(id, key(done), done.version)
-                                          if (done.also_renamed?.length) {
-                                            toast(
-                                              `${t('переименовано также в')}: ${done.also_renamed.join(', ')}`,
-                                            )
-                                          }
-                                          return done
-                                        })
+                                        if (!answer || !out.done) return
+                                        if (out.done.also_renamed?.length) {
+                                          toast(
+                                            `${t('переименовано также в')}: ${out.done.also_renamed.join(', ')}`,
+                                          )
+                                        }
+                                        await reload()
                                       }}
                                     >
                                       {t('Переименовать')}

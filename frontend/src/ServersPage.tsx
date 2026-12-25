@@ -67,6 +67,8 @@ export function ServersPage({
   const [rows, setRows] = useState<Machine[]>([])
   const [clusters, setClusters] = useState<Cluster[]>([])
   const [error, setError] = useState('')
+  // Отдельно от ошибки действия: опрос каждые 30 с стирал её с экрана.
+  const [loadError, setLoadError] = useState('')
   // Первый ответ сервера получен: до него список не пуст, а неизвестен.
   const [ready, setReady] = useState(false)
   const [menu, setMenu] = useState(false)
@@ -80,17 +82,21 @@ export function ServersPage({
 
   useEscape(() => setMenu(false), menu)
 
-  const reload = useCallback(async () => {
+  const refresh = useCallback(async () => {
     try {
       setRows(await listMachines())
       setClusters(await listClusters())
-      setError('')
+      setLoadError('')
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      setLoadError(e instanceof Error ? e.message : String(e))
     } finally {
       setReady(true)
     }
   }, [])
+  const reload = useCallback(async () => {
+    setError('')
+    await refresh()
+  }, [refresh])
 
   useEffect(() => {
     void reload()
@@ -101,7 +107,7 @@ export function ServersPage({
   }, [])
 
   // Полминуты: агент отчитывается раз в минуту, чаще обновлять нечего.
-  usePoll(reload, 30_000)
+  usePoll(refresh, 30_000)
 
   /** Агент старее той версии, которую панель раздает. */
   const outdated = useCallback(
@@ -243,6 +249,7 @@ export function ServersPage({
           `${t('Токен действителен до')}: ${formatDateTime(ticket.expires_at)}`,
           t('Вторая команда не расходует токен и ничего не перезапускает.'),
         ].join('\n'),
+        true,
       )
       await reload()
     } catch (e) {
@@ -262,6 +269,7 @@ export function ServersPage({
           `${t('Токен действителен до')}: ${formatDateTime(ticket.expires_at)}`,
           t('Приложения добавляются на странице сервера кнопкой «Подключить приложение».'),
         ].join('\n'),
+        true,
       )
       await reload()
     } catch (e) {
@@ -451,13 +459,14 @@ export function ServersPage({
     const made = out.made
     if (!answer || !made) return
     try {
-      await reload()
       // Секрет показываем один раз и говорим об этом прямо: второй раз панель
       // его не покажет, потому что в базе лежит только хеш.
       await notify(
         t('Секрет сервера'),
         `${t('Идентификатор')}: ${made.client_id}\n${t('Секрет')}: ${made.client_secret}\n\n${t('Секрет показывается один раз — сохраните его сейчас.')}`,
+        true,
       )
+      await reload()
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     }
@@ -465,7 +474,13 @@ export function ServersPage({
 
   return (
     <div className="stack">
-      <ErrorNote text={error} onClose={() => setError('')} />
+      <ErrorNote
+        text={error || loadError}
+        onClose={() => {
+          setError('')
+          setLoadError('')
+        }}
+      />
 
       <div className="row-actions">
         <h2 className="grow">{t('Серверы')}</h2>

@@ -333,10 +333,11 @@ export function ServerPage({
     if (!yes) return
     try {
       const fresh = await rotateMachineSecret(machine.id)
-      await reload()
+      void reload()
       await notify(
         t('Секрет сервера'),
         `${t('Идентификатор')}: ${fresh.client_id}\n${t('Секрет')}: ${fresh.client_secret}\n\n${t('Секрет показывается один раз — сохраните его сейчас.')}`,
+        true,
       )
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))

@@ -61,6 +61,8 @@ export function ProjectsPage({
   // окружений он лежит - нет.
   const [hits, setHits] = useState<SecretHit[]>([])
   const [error, setError] = useState('')
+  // Отдельно от ошибки действия: опрос стирал её с экрана.
+  const [loadError, setLoadError] = useState('')
   // Первый ответ сервера получен: до него список не пуст, а неизвестен.
   const [ready, setReady] = useState(false)
   // Раскладка списка: что свернуто, что убрано с глаз, что поднято наверх.
@@ -74,26 +76,30 @@ export function ProjectsPage({
 
   useEscape(() => setMenu(null), menu !== null)
 
-  const reload = useCallback(async () => {
+  const refresh = useCallback(async () => {
     try {
       setProjects(await listProjects())
       // Серверы видит только ответственный и выше - для остальных счетчик
       // просто не появится, а не выдаст отказ на всю страницу.
       setServers(auth.isManager ? await listMachines().catch(() => []) : [])
-      setError('')
+      setLoadError('')
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      setLoadError(e instanceof Error ? e.message : String(e))
     } finally {
       setReady(true)
     }
   }, [])
+  const reload = useCallback(async () => {
+    setError('')
+    await refresh()
+  }, [refresh])
 
   useEffect(() => {
     void reload()
   }, [reload])
 
   // Минута: проекты меняются реже серверов, а список длинный.
-  usePoll(reload, 60_000)
+  usePoll(refresh, 60_000)
 
   useEffect(() => {
     const needle = filter.trim()
@@ -324,7 +330,13 @@ export function ProjectsPage({
 
   return (
     <div className="stack">
-      <ErrorNote text={error} onClose={() => setError('')} />
+      <ErrorNote
+        text={error || loadError}
+        onClose={() => {
+          setError('')
+          setLoadError('')
+        }}
+      />
 
       <div className="summary">
         <div className="summary-cell">

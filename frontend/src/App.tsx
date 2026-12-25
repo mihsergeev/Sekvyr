@@ -36,6 +36,7 @@ import { useDialogs } from './Dialogs'
 import { useI18n } from './i18n'
 import { IDLE_KEY, idleExpired, idleLimit, lastActive, markActive } from './idle'
 import { useEscape } from './useEscape'
+import { usePoll } from './usePoll'
 import { setTimeZone } from './time'
 import { forgetAllKeys } from './e2e'
 import { leaveGuard, setLeaveGuard } from './leave'
@@ -359,6 +360,11 @@ export default function App() {
     return stop
   }, [clearSession, load])
 
+  // Сейф отпирают и в другом месте: плашка "заперта" без опроса висела бы до
+  // перехода в другой раздел.
+  const [sealedTick, setSealedTick] = useState(0)
+  usePoll(useCallback(() => setSealedTick((n) => n + 1), []), 60_000, Boolean(user) && sealed)
+
   useEffect(() => {
     if (!user) return
     const session = sessionStamp()
@@ -376,7 +382,7 @@ export default function App() {
       })
       .catch(() => {})
     return () => { active = false }
-  }, [user, view])
+  }, [user, view, sealedTick])
 
   function toggleTheme() {
     const next = !light
