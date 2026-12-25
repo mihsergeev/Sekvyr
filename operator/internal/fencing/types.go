@@ -16,6 +16,10 @@ const FenceAnnotation = "secrets.sekvyr.ru/fence"
 const WriteSessionAnnotation = "secrets.sekvyr.ru/write-session"
 const maxWireBytes = 256 << 10
 const maxAdmissionBytes = 4 << 20
+
+// maxAdmissionParts bounds the commas, colons and brackets of a review. A Secret of
+// 5000 keys, old and new, with several field managers has about 110,000.
+const maxAdmissionParts = 200_000
 const maxCASAttempts = 3
 
 type Error struct{ Reason string }

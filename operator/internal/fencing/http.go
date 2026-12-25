@@ -143,7 +143,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/admit" {
 		raw, err := readBody(w, r, maxAdmissionBytes)
 		var review admissionv1.AdmissionReview
-		if err != nil {
+		if err != nil || !withinParts(raw, maxAdmissionParts) {
 			httpError(w, http.StatusBadRequest, "AdmissionInvalid")
 			return
 		}

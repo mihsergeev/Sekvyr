@@ -44,6 +44,11 @@ func (s *Service) Admit(ctx context.Context, request *admissionv1.AdmissionReque
 	if !configured {
 		return deny("ObjectDenied")
 	}
+	// The endpoint is not authenticated, and a parsed object takes many times its
+	// size. Objects are read only for the identities that may write them.
+	if !s.knownIdentity(request.UserInfo.UID) {
+		return deny("IdentityMismatch")
+	}
 	var old, next map[string]any
 	var err error
 	if len(request.OldObject.Raw) != 0 {
@@ -157,13 +162,44 @@ func requestName(request *admissionv1.AdmissionRequest) (string, bool) {
 	if len(request.OldObject.Raw) == 0 {
 		return request.Name, request.Name != ""
 	}
-	old, err := decodeObject(request.OldObject.Raw)
-	if err != nil {
+	// Only the name is read here. Admit refuses an object with duplicate fields.
+	var old struct {
+		Metadata struct {
+			Name string `json:"name"`
+		} `json:"metadata"`
+	}
+	if kubejson.UnmarshalCaseSensitivePreserveInts(request.OldObject.Raw, &old) != nil {
 		return "", false
 	}
-	metadata, _ := old["metadata"].(map[string]any)
-	name := text(metadata, "name")
+	name := old.Metadata.Name
 	return name, name != "" && (request.Name == "" || request.Name == name)
+}
+
+func (s *Service) knownIdentity(uid string) bool {
+	known := uid == s.Config.OperatorServiceAccountUID || uid == s.Config.FencerServiceAccountUID
+	for _, subject := range s.Config.BootstrapSubjects {
+		known = known || uid == subject.UID
+	}
+	return known
+}
+
+// withinParts bounds the elements of a JSON text before it is parsed: four megabytes
+// of small objects need more than two hundred in memory.
+func withinParts(raw []byte, limit int) bool {
+	inside, parts := false, 0
+	for i := 0; i < len(raw); i++ {
+		switch c := raw[i]; {
+		case inside && c == '\\':
+			i++
+		case c == '"':
+			inside = !inside
+		case !inside && (c == ',' || c == ':' || c == '{' || c == '['):
+			if parts++; parts > limit {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func decodeObject(raw []byte) (map[string]any, error) {
