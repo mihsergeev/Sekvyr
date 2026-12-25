@@ -4,6 +4,80 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [1.2.7] - 2026-12-26
+
+A third review of the whole project after 1.2.6. No critical or high severity
+problems were found.
+
+### Fixed
+
+Data:
+
+- The values of an environment are read from one moment. A key overridden or
+  returned to its parent during the read could be missing from a successful
+  answer, and an agent would have written the file without it. A copy of an
+  environment taken during an import could mix old and new values.
+- Deleting a key that was returned to its parent in the meantime no longer hides
+  the value of the parent.
+- A new expiry date is reminded of again.
+- Telegram messages are cut to the allowed length instead of being refused, and
+  a failed notice about audit log shipping is repeated.
+- Large snapshots of projects encrypted in the browser are checked without
+  holding up other requests, and the bundled nginx lets them through.
+- A migration from Vault has a limit on the total size of values.
+
+Interface:
+
+- A window with a one-time secret waits until the open window is closed and
+  survives the "Back" button.
+- Drafts of keys that a colleague has deleted open one after another.
+- Rename, move, note and reject windows keep the typed text when the panel
+  refuses. A refusal in a long window scrolls into view.
+- An answer cut off on the way is an error, not empty data.
+
+Agent 1.0.10:
+
+- `sekvyr rm` leaves a file outside `/run/sekvyr` alone if the agent has never
+  written it, and prints its path.
+- A connection that has died without a word is noticed and opened again.
+- A slow answer no longer counts as a panel that is down.
+- A value with a NUL byte no longer breaks the whole file.
+- Removing the agent no longer deletes a file named in the command after a
+  change. It does remove the proxy settings of a second instance and a binary
+  installed into its own directory.
+
+Host scripts:
+
+- `quickstart` sets up backups and the watchdog before it waits for the
+  certificate, and waits for two minutes at most.
+- `update.sh` remembers the version it started from before the code changes. A
+  run repeated after a crash offers the right rollback, and rotation keeps the
+  backup that this rollback needs.
+- The watchdog keeps counting when the disk is full or read-only, and notices a
+  heartbeat from the future.
+- A backup that failed because the disk is full says so.
+
+Operator 0.1.6:
+
+- One large anonymous admission request can no longer use up the memory of the
+  fencer: the number of elements is limited before the request is parsed.
+
+### Changed
+
+- The backend image is based on Alpine 3.25 and uses its SQLite 3.54.1 package
+  instead of a separate build.
+- The caddy image has the OpenTelemetry modules 1.48.0.
+- The threat model says what a leaked unsealed database dump does contain.
+
+### Upgrade notes
+
+- There are no database migrations.
+- Agents update to 1.0.10 by themselves. If a server runs two instances of agent
+  1.0.5-1.0.7, restart the second service by hand after the update.
+- The Helm values and CRDs of the operator have not changed.
+- A running caddy is not changed by the update: see
+  [docs/install.md](docs/install.md), "Upgrading caddy".
+
 ## [1.2.6] - 2026-12-25
 
 A second review of the whole project after 1.2.5. No critical or high severity
