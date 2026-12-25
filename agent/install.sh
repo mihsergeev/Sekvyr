@@ -119,9 +119,17 @@ forget_apps() {
     [ -n "$OWN_BIN" ] && [ -x "$OWN_BIN" ] || return 0
     "$OWN_BIN" ls --config "$CONFIG" 2>/dev/null | while read -r app _; do
         case "$app" in
-            */*) "$OWN_BIN" rm --config "$CONFIG" "$app" </dev/null >/dev/null 2>&1 || true ;;
+            # Вывод показываем: файл, который агент не писал, он оставляет и
+            # называет его путь. Совет запустить установщик без --out при
+            # снятии лишний.
+            */*) "$OWN_BIN" rm --config "$CONFIG" "$app" </dev/null 2>&1 | grep -v -- '--out$' || true ;;
         esac
     done
+}
+
+# Конфиг агента, а не чужой файл или каталог с тем же путем.
+own_config() {
+    [ -f "$1" ] && grep -Eq '"(client_id|kubernetes_token_file)"' "$1"
 }
 
 # /run/sekvyr у экземпляров общий, а systemd удаляет его при остановке любого,
@@ -152,10 +160,12 @@ if [ -n "$UNINSTALL" ]; then
     if [ -z "$CONFIG_SET" ]; then
         # Конфиг экземпляра знает его юнит: он мог стоять не в /etc/sekvyr. Без
         # юнита при других экземплярах не угадываем: умолчание - конфиг
-        # основного агента.
+        # основного агента. Берем только флаг самого агента: --config бывает и
+        # в команде после изменения (caddy reload --config ...), и вместо
+        # своего конфига удалялся чужой файл.
         UNIT_CONFIG=""
         if [ -f "$OWN_UNIT" ]; then
-            UNIT_CONFIG="$(sed -n 's/^ExecStart=.* --config \([^ ]*\).*/\1/p' "$OWN_UNIT" | head -n 1)"
+            UNIT_CONFIG="$(sed -n 's/^ExecStart=[^ ]* agent --config \([^ ]*\).*/\1/p' "$OWN_UNIT" | head -n 1)"
         fi
         if [ -n "$OTHERS" ] || [ -n "$UNIT_CONFIG" ]; then CONFIG="$UNIT_CONFIG"; fi
     fi
@@ -180,20 +190,26 @@ if [ -n "$UNINSTALL" ]; then
         for file in $OTHERS; do
             if [ -z "$CONFIG" ] || grep -qF -- " --config $CONFIG " "$file"; then SHARED=1; fi
         done
-        if [ -z "$SHARED" ] && [ -f "$CONFIG" ]; then
+        if [ -z "$SHARED" ] && own_config "$CONFIG"; then
             forget_apps
             rm -f "$CONFIG" "$CONFIG.lock"
+            # В proxy.env бывает пароль прокси. Он лежит рядом с конфигом и
+            # нужен, пока тем же каталогом пользуется другой экземпляр.
+            PROXY_ENV="$(dirname "$CONFIG")/proxy.env"
+            # shellcheck disable=SC2086
+            if ! grep -qF -- "$(dirname "$CONFIG")/" $OTHERS; then rm -f "$PROXY_ENV"; fi
         fi
         msg "sekvyr: экземпляр $UNIT снят. На сервере остались другие:$OTHERS - бинарь, ключ ноды и учетка машины в панели нужны им и не тронуты." \
             "sekvyr: the instance $UNIT is removed. Others remain on this server:$OTHERS - they need the binary, the node key and the machine identity in the panel, which were left alone."
         exit 0
     fi
     # Файлы, заданные через --out или sekvyr add -o, лежат где угодно.
-    if [ -f "$CONFIG" ]; then forget_apps; fi
+    if own_config "$CONFIG"; then forget_apps; fi
     # Удаляем только свои файлы, а каталог - если он после этого пуст: --dir
     # мог указать на общий каталог (/usr/local/bin, /opt), и rm -rf стер бы в
     # нем все чужое.
-    for dir in "${BIN_DIR:-/opt/sekvyr-agent}" /opt/sekvyr-agent /lib65/sekvyr; do
+    [ -n "$OWN_BIN" ] || OWN_BIN=/opt/sekvyr-agent/sekvyr
+    for dir in "${BIN_DIR:-/opt/sekvyr-agent}" "${OWN_BIN%/sekvyr}" /opt/sekvyr-agent /lib65/sekvyr; do
         if [ -f "$dir/sekvyr" ]; then
             rm -f "$dir/sekvyr" "$dir/sekvyr.new" "$dir/sekvyr.lock"
             rmdir "$dir" 2>/dev/null || true
@@ -204,7 +220,7 @@ if [ -n "$UNINSTALL" ]; then
     # Секрет машины, ключ ноды, шифрованная копия значений и файлы с самими
     # значениями: после снятия на сервере не должно остаться ничего, что
     # открывает доступ к панели или к ее значениям.
-    rm -f "$CONFIG" "$CONFIG.lock" "$(dirname "$CONFIG")/proxy.env"
+    if own_config "$CONFIG"; then rm -f "$CONFIG" "$CONFIG.lock" "$(dirname "$CONFIG")/proxy.env"; fi
     rm -rf /etc/sekvyr /var/lib/sekvyr /run/sekvyr
     msg "sekvyr: агент снят. Удалите сервер и в панели (Серверы, меню сервера): до этого его учетка действует." \
         "sekvyr: the agent is removed. Delete the server in the panel too (Servers, the server menu): until then its identity stays valid."

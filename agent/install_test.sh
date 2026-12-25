@@ -224,8 +224,8 @@ two_instances() {
     mkdir -p "$UNITS" "$ROOT/run/systemd/system" "$ROOT/etc/sekvyr" "$ROOT/var/lib/sekvyr" \
         "$ROOT/run/sekvyr" "$ROOT/opt/sekvyr-agent" "$ROOT/usr/local/bin" "$ROOT/usr/bin"
     fake_agent "$ROOT/opt/sekvyr-agent/sekvyr" "node-agent"
-    echo '{"url":"https://panel.example"}' > "$ROOT/etc/sekvyr/agent.json"
-    echo '{"url":"https://panel.example"}' > "$ROOT/etc/sekvyr/second.json"
+    echo '{"url":"https://panel.example","client_id":"m1"}' > "$ROOT/etc/sekvyr/agent.json"
+    echo '{"url":"https://panel.example","client_id":"m1"}' > "$ROOT/etc/sekvyr/second.json"
     echo key > "$ROOT/var/lib/sekvyr/node.key"
     echo A=1 > "$ROOT/run/sekvyr/main.env"
     for pair in sekvyr-agent:agent sekvyr-second:second; do
@@ -277,6 +277,40 @@ unset FAKE_LS
 [ ! -e "$ROOT/srv/x/agent.json" ] || fail "uninstall with a config elsewhere: the machine secret is still there"
 grep -q "^node-agent rm --config $ROOT/srv/x/agent.json shop/prod" "$LOG" ||
     fail "uninstall with a config elsewhere: the values file was not removed"
+
+# --config внутри команды после изменения - не конфиг агента: чужой файл или
+# каталог по этому пути остается, свой конфиг уходит. Бинарь лежит в своем
+# каталоге, и путь к нему известен только юниту.
+for what in file dir; do
+    two_instances
+    rm -f "$UNITS/sekvyr-second.service"
+    foreign="$ROOT/srv/caddy"
+    mkdir -p "$ROOT/srv/bin"
+    if [ "$what" = dir ]; then mkdir -p "$foreign"; else echo ':80' > "$foreign"; fi
+    mv "$ROOT/opt/sekvyr-agent/sekvyr" "$ROOT/srv/bin/sekvyr"
+    printf '[Service]\nExecStart=%s agent --config %s --interval 60s --on-change '"'"'x --config %s y'"'"'\n' \
+        "$ROOT/srv/bin/sekvyr" "$ROOT/etc/sekvyr/agent.json" "$foreign" > "$UNITS/sekvyr-agent.service"
+    rooted "uninstall with --config in the command ($what)" 0 --uninstall
+    [ -e "$foreign" ] || fail "uninstall with --config in the command: a foreign $what was deleted"
+    [ ! -e "$ROOT/etc/sekvyr" ] || fail "uninstall with --config in the command ($what): the machine secret is still there"
+    [ ! -e "$ROOT/srv/bin" ] || fail "uninstall with --config in the command ($what): the binary is still there"
+done
+# То же у второго экземпляра. Его proxy.env лежит в своем каталоге и уходит,
+# а общий с основным остается.
+two_instances
+mkdir -p "$ROOT/srv/x"
+mv "$ROOT/etc/sekvyr/second.json" "$ROOT/srv/x/second.json"
+echo ':80' > "$ROOT/srv/caddy"
+echo HTTPS_PROXY=x > "$ROOT/srv/x/proxy.env"
+echo HTTPS_PROXY=x > "$ROOT/etc/sekvyr/proxy.env"
+printf '[Service]\nExecStart=%s agent --config %s --interval 60s --on-change '"'"'x --config %s y'"'"'\n' \
+    "$ROOT/opt/sekvyr-agent/sekvyr" "$ROOT/srv/x/second.json" "$ROOT/srv/caddy" > "$UNITS/sekvyr-second.service"
+rooted "uninstall the second with --config in the command" 0 --uninstall --unit sekvyr-second
+check_main_instance "uninstall the second with --config in the command"
+[ -e "$ROOT/srv/caddy" ] || fail "uninstall the second: a foreign file was deleted"
+[ -e "$ROOT/etc/sekvyr/proxy.env" ] || fail "uninstall the second: the main agent lost proxy.env"
+[ ! -e "$ROOT/srv/x/second.json" ] || fail "uninstall the second: its config is still there"
+[ ! -e "$ROOT/srv/x/proxy.env" ] || fail "uninstall the second: its proxy.env is still there"
 
 # Общий /run/sekvyr: пока экземпляров несколько, остановка одного его не
 # удаляет. У старого юнита основного агента это исправляется до остановки.
