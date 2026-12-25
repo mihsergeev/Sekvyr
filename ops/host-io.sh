@@ -38,10 +38,14 @@ panel_python() {
 setting() {
     _v="$(printenv "$1" 2>/dev/null || true)"
     if [ -z "$_v" ] && [ -r "$APP/.env" ]; then
-        # A comment at the end of the line (KEEP=14  # two weeks) is cut off,
-        # as compose does, and so are the quotes around the value.
-        _v="$(grep "^$1=" "$APP/.env" | tail -n 1 | cut -d= -f2- | sed -e 's/[[:space:]]#.*$//' \
-            -e 's/[[:space:]]*$//' -e "s/^['\"]//" -e "s/['\"]\$//")"
+        # Read as compose reads it: export, an indent and spaces around the sign
+        # are allowed, a comment at the end of the line (KEEP=14  # two weeks) is
+        # cut off, and a # inside quotes belongs to the value. The jump to :v only
+        # clears the flag that t looks at.
+        _v="$(grep -E "^[[:space:]]*(export[[:space:]]+)?$1[[:space:]]*=" "$APP/.env" | tail -n 1 | sed \
+            -e 's/^[^=]*=[[:space:]]*//;tv' -e ':v' \
+            -e "s/^'\([^']*\)'.*/\1/;t" -e 's/^"\([^"]*\)".*/\1/;t' \
+            -e 's/[[:space:]]#.*$//' -e 's/[[:space:]]*$//')"
     fi
     printf '%s' "${_v:-$2}"
 }

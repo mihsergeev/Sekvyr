@@ -107,6 +107,12 @@ esac
 
     @unittest.skipUnless(shutil.which("git"), "Git required")
     def test_failed_start_names_the_way_back_on_every_attempt(self):
+        # An earlier run may also have been cut off after the checkout or after .env.
+        for cut in ("", "checkout", "env"):
+            with self.subTest(cut=cut):
+                self.failed_start(cut)
+
+    def failed_start(self, cut):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
 
@@ -136,13 +142,19 @@ echo "/backups/fixture-$n.sealed" > "$SEKVYR_BACKUP_RESULT"
             (root / ".env").write_text("COMPOSE_FILE=compose.yml:compose.ghcr.yml\nSEKVYR_IMAGE_TAG=1.1.0\n")
             docker = root / "docker"
             docker.write_text('''#!/bin/sh
+case "$CUT $*" in
+    'checkout compose config backend frontend')
+        [ "$(git rev-parse HEAD)" != "$(git rev-parse v1.2.0)" ] || kill -9 "$(cat pid)";;
+    'env compose config --format json') ! grep -q TAG=1.2.0 .env || kill -9 "$(cat pid)";;
+esac
 case "$*" in
     'compose ps') exit 0;;
     'compose config --format json') printf '%s\n' '{"services":{}}';;
     'compose config backend frontend') printf 'services:\n  backend:\n    image: b:%s\n  frontend:\n    image: f:%s\n' "$SEKVYR_IMAGE_TAG" "$SEKVYR_IMAGE_TAG";;
     'compose pull backend frontend') exit 0;;
+    *"get('version'"*) echo 1.1.0;;
+    'compose exec -T backend python -c '*) [ -n "$ANSWERS" ] || exit "$UP_STATUS";;
     'compose up -d --pull missing') echo 'port is already allocated' >&2; exit "$UP_STATUS";;
-    'compose exec -T backend python -c '*) exit "$UP_STATUS";;
     'compose ps -a --status created -q') ;;
     *) exit 99;;
 esac
@@ -151,15 +163,19 @@ esac
             # The fixture repository is its own origin.
             git("remote", "add", "origin", str(root))
 
-            def update(up_status):
+            def update(up_status, cut="", answers=""):
                 return subprocess.run(
-                    ["sh", str(UPDATE), "v1.2.0"], cwd=root, text=True, capture_output=True, timeout=20,
+                    ["sh", "-c", 'echo $$ > pid; exec sh "$0" v1.2.0', str(UPDATE)], cwd=root, text=True, capture_output=True, timeout=20,
                     env={**os.environ, "PATH": f"{root}:{os.environ['PATH']}", "SEKVYR_APP": str(root),
-                         "SEKVYR_LANG": "en", "UP_STATUS": str(up_status)})
+                         "SEKVYR_LANG": "en", "UP_STATUS": str(up_status), "CUT": cut, "ANSWERS": answers})
 
+            if cut:
+                self.assertEqual(update(1, cut, "1").returncode, -9)
+                self.assertEqual(git("rev-parse", "HEAD"), git("rev-parse", "v1.2.0"))
             for attempt in (1, 2):
                 with self.subTest(attempt=attempt):
-                    result = update(1)
+                    # The previous version still answers after a run that was cut off.
+                    result = update(1, answers="1" if cut else "")
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn("the new version did not start", result.stderr)
                     self.assertIn(f"git checkout --detach {before}, SEKVYR_IMAGE_TAG=1.1.0 in .env, "

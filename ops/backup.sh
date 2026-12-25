@@ -237,7 +237,11 @@ case "$KEEP" in
         # (сброс RTC, ВМ из снимка), у прежних файлов время в будущем, и
         # свежий оказывался последним по списку - ротация стирала его сразу,
         # а отметка говорила "ок".
+        # И тот, которым возвращаются с неудачного обновления: update.sh назвал
+        # его в подсказке, а повторы снимают новые, уже после миграций.
+        undo="$(sed -n 's/^backup=//p' "$APP/.update-undo" 2>/dev/null | head -n 1)"
         ls -1t "$DEST"/sekvyr-*.sql.sealed 2>/dev/null | grep -vxF "$DEST/$NAME" \
+            | grep -vxF "${undo:-$DEST/$NAME}" \
             | tail -n +"$KEEP" | while read -r old; do
             rm -f "$old"
         done ;;

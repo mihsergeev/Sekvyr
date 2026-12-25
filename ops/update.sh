@@ -320,22 +320,37 @@ panel_answers() {
         "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health', timeout=3)" \
         </dev/null >/dev/null 2>&1
 }
+# Версия, которая отвечает сейчас.
+panel_version() {
+    $DC exec -T backend python -c \
+        "import json, urllib.request; print(json.load(urllib.request.urlopen('http://localhost:8000/api/health', timeout=3)).get('version', ''))" \
+        </dev/null 2>/dev/null
+}
+# Запуск, оборванный до подъема новой версии, оставляет отвечать прежнюю: это
+# не починка руками, и запись нужна.
+interrupted() {
+    [ -n "$(undo_field version)" ] && [ "$(panel_version)" != "$(undo_field version)" ]
+}
 UNDO="$APP/.update-undo"
 undo_field() { sed -n "s/^$1=//p" "$UNDO" 2>/dev/null | head -n 1; }
 FROM="$WAS"
 FROM_TAG="$OLD_TAG"
 RETRY=0
-if [ -f "$UNDO" ] && [ ! -L "$UNDO" ] && [ "$(undo_field to)" = "$(git rev-parse HEAD)" ] \
-    && [ -n "$(undo_field from)" ] && ! panel_answers; then
+HERE="$(git rev-parse HEAD)"
+if [ -f "$UNDO" ] && [ ! -L "$UNDO" ] && { [ "$(undo_field to)" = "$HERE" ] || [ "$(undo_field next)" = "$HERE" ]; } \
+    && [ -n "$(undo_field from)" ] && { ! panel_answers || interrupted; }; then
     RETRY=1
     FROM="$(undo_field from)"
     FROM_TAG="$(undo_field tag)"
     BACKUP_FILE="$(undo_field backup)"
 fi
+# keep_undo КОММИТ [КУДА]. Первый раз - до смены кода: после обрыва между сменой
+# кода и подъемом повтор иначе назвал бы прежней уже новую версию. Второй коммит
+# в записи - тот, куда идем: если код вернулся назад, запись к нему не относится.
 keep_undo() {
     rm -f "$UNDO"
-    (umask 077 && printf 'from=%s\ntag=%s\nbackup=%s\nto=%s\n' \
-        "$FROM" "$FROM_TAG" "$BACKUP_FILE" "$(git rev-parse HEAD)" > "$UNDO") || true
+    (umask 077 && printf 'from=%s\ntag=%s\nbackup=%s\nto=%s\nnext=%s\nversion=%s\n' \
+        "$FROM" "$FROM_TAG" "$BACKUP_FILE" "$1" "${2:-}" "$NEW_TAG" > "$UNDO") || true
 }
 
 # Миграции могли уже пройти: прежний код на новой схеме не поднимется, и
@@ -374,6 +389,7 @@ move_code() {
     "$@" && return 0
     printf '%s\n' "$_new" | while IFS= read -r f; do [ -z "$f" ] || rm -f -- "$f"; done
     if git checkout --quiet -f HEAD; then
+        [ "$RETRY" = "1" ] || rm -f "$UNDO"
         msg "✗ код новой версии не лег в каталог панели, причина выше. Вернул прежний, .env и контейнеры не изменены." \
             "✗ the code of the new version could not be written to the panel directory, the reason is above. Restored the previous code; .env and containers were not changed." >&2
     else
@@ -383,6 +399,11 @@ move_code() {
     exit 1
 }
 
+NEXT="${TARGET:-}"
+[ -n "$REF" ] || NEXT="$(git rev-parse -q --verify '@{u}^{commit}' 2>/dev/null || true)"
+if [ -n "$NEXT" ] && { [ "$NEXT" != "$HERE" ] || [ "$OLD_TAG" != "$NEW_TAG" ] || [ "$RETRY" = "1" ]; }; then
+    if [ "$RETRY" = "1" ]; then keep_undo "$HERE" "$NEXT"; else keep_undo "" "$NEXT"; fi
+fi
 if [ "$GHCR" = "1" ]; then
     PREVIOUS_COMMIT="$(git rev-parse HEAD)"
     PREVIOUS_BRANCH="$(git symbolic-ref -q --short HEAD || true)"
@@ -401,6 +422,7 @@ if [ "$GHCR" = "1" ]; then
         else
             git checkout --quiet --detach "$PREVIOUS_COMMIT"
         fi
+        [ "$RETRY" = "1" ] || rm -f "$UNDO"
         if [ "$PROBLEM" = networks ]; then
             msg "Конфигурация сети нового выпуска небезопасна. Вернул прежний checkout." \
                 "The new release has an unsafe network configuration. Restored the previous checkout." >&2
@@ -432,7 +454,7 @@ NOW="$(git rev-parse --short HEAD)"
 # код мог уже стоять на выпуске, а .env отставать.
 SAME=0
 [ "$WAS" = "$NOW" ] && [ "$OLD_TAG" = "$NEW_TAG" ] && SAME=1
-if [ "$SAME" != "1" ] || [ "$RETRY" = "1" ]; then keep_undo; fi
+if [ "$SAME" != "1" ] || [ "$RETRY" = "1" ]; then keep_undo "$(git rev-parse HEAD)"; fi
 [ "$SAME" = "1" ] && msg "  версия та же ($NOW)" "  same version ($NOW)"
 
 # Без COMPOSE_FILE compose берет один compose.yml. Если панель стоит за caddy

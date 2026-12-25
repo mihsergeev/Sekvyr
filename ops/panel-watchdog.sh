@@ -53,6 +53,9 @@ STATE="${SEKVYR_WATCHDOG_STATE:-$APP/data/watchdog.state}"
 # тогда, когда панель умерла.
 CHANNEL="$(dirname "$STATE")/watchdog.channel"
 MAX_AGE="${SEKVYR_HB_MAX_AGE:-600}"
+# Полный или доступный только на чтение диск - частая причина смерти панели, и
+# счетчик проверок рядом с ней тогда не записать: на этот случай он живет в /run.
+SPARE="${SEKVYR_WATCHDOG_SPARE:-/run/sekvyr-watchdog.$(printf '%s' "$STATE" | cksum | cut -d' ' -f1)}"
 # Проверок подряд с проблемой до тревоги: перезапуск при обновлении не должен
 # будить людей, а настоящая поломка живет дольше двух проверок.
 STRIKES="${SEKVYR_WD_STRIKES:-2}"
@@ -61,14 +64,15 @@ NOW=$(date +%s)
 # Пульс - файл 0600 пользователя контейнера, и читается он от root. Без прав на
 # него или на свое состояние сторож видел бы "пульса нет" там, где его просто
 # не прочесть, и мог позвать людей на ровном месте. Это ошибка запуска, а не
-# поломка панели: о ней говорится в вывод, оповещения нет.
+# поломка панели: о ней говорится в вывод, оповещения нет. Root'у не хватает не
+# прав, а диска, доступного на запись: он работает дальше.
 _hb_dir="$(dirname "$HB")"
 _st_dir="$(dirname "$STATE")"
-if { [ -d "$_hb_dir" ] && [ ! -x "$_hb_dir" ]; } \
+if [ "$(id -u)" != 0 ] && { { [ -d "$_hb_dir" ] && [ ! -x "$_hb_dir" ]; } \
     || { [ -e "$HB" ] && [ ! -r "$HB" ]; } \
     || { [ -e "$STATE" ] && { [ ! -r "$STATE" ] || [ ! -w "$STATE" ]; }; } \
     || { [ -e "$CHANNEL" ] && [ ! -r "$CHANNEL" ]; } \
-    || { [ ! -e "$STATE" ] && [ -d "$_st_dir" ] && [ ! -w "$_st_dir" ]; }; then
+    || { [ ! -e "$STATE" ] && [ -d "$_st_dir" ] && [ ! -w "$_st_dir" ]; }; }; then
     msg "сторожу из-под $(id -un) не прочесть пульс $HB или не записать $STATE: запустите его от root (sudo $APP/ops/panel-watchdog.sh)" \
         "the watchdog running as $(id -un) cannot read the heartbeat $HB or write $STATE: run it as root (sudo $APP/ops/panel-watchdog.sh)" >&2
     exit 2
@@ -97,7 +101,11 @@ else
     case "$ts" in ''|*[!0-9]*|0?*) ts=0 ;; esac
     [ "${#ts}" -le 12 ] || ts=0
     age=$(( NOW - ts ))
-    if [ "$ts" -eq 0 ] || [ "$age" -gt "$MAX_AGE" ]; then
+    if [ "$age" -lt "-$MAX_AGE" ]; then
+        # Живая панель перепишет пульс через минуту уже по новым часам.
+        kind=silent
+        problem="$(msg "пульс панели из будущего и не обновляется (часы сервера ушли назад) — контейнер или база мертвы" "the heartbeat is from the future and is not updated (the server clock went back): the container or the database is dead")"
+    elif [ "$ts" -eq 0 ] || [ "$age" -gt "$MAX_AGE" ]; then
         kind=silent
         problem="$(msg "панель молчит ${age}с (порог ${MAX_AGE}с) — контейнер или база мертвы" "the panel has been silent for ${age}s (limit ${MAX_AGE}s): the container or the database is dead")"
     elif [ "$sealed" = "1" ]; then
@@ -117,7 +125,7 @@ tag="🚑 Sekvyr [$panel]"
 # сообщили. Без вида сторож, раз сообщив о проблеме, молчал до возврата в
 # норму: панель, о которой сказали "заперта", могла потом умереть совсем, и
 # об этом не узнавал никто.
-STATE_CONTENT=$(read_host_state "$STATE") || STATE_CONTENT=''
+STATE_CONTENT=$(read_host_state "$SPARE") || STATE_CONTENT=$(read_host_state "$STATE") || STATE_CONTENT=''
 state_line() { printf '%s\n' "$STATE_CONTENT" | sed -n "$1"p; }
 alerted=$(state_line 1); [ -z "$alerted" ] && alerted=ok
 strikes=$(state_line 2)
@@ -157,8 +165,13 @@ else
     fi
 fi
 
-mkdir -p "$(dirname "$STATE")" || exit 2
-printf '%s\n%s\n%s\n%s\n' "$alerted" "$strikes" "$seen" "$told" | write_host_state "$STATE" 077
+mkdir -p "$(dirname "$STATE")" 2>/dev/null || true
+new_state() { printf '%s\n%s\n%s\n%s\n' "$alerted" "$strikes" "$seen" "$told"; }
+if new_state | write_host_state "$STATE" 077 2>/dev/null; then
+    [ ! -e "$SPARE" ] || rm -f "$SPARE"
+else
+    new_state | write_host_state "$SPARE" 077
+fi
 # Копию канала обновляем с каждого прочитанного пульса, и пустым каналом тоже:
 # выключенные в панели оповещения не должны продолжать уходить из копии. В ней
 # токен Telegram, поэтому 0600, как и сам пульс, на который она похожа.

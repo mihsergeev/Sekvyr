@@ -130,7 +130,9 @@ last five are kept. It goes back with the same command:
 **On a new server** install the panel first (quickstart is fine), copy the backup
 file there and run the same command. The new installation already has its own
 password in `secret/backup.pass`, and it does not fit a backup of the old one:
-the script notices that and asks for the old password.
+the script notices that and asks for the old password. The users come from the
+backup too: log in with the owner password of the old panel, the one quickstart
+has just printed no longer works.
 
 After a restore the panel is **sealed**. Open the vault with the shares or the
 root key: neither is in the backup, deliberately. If the root key is kept on

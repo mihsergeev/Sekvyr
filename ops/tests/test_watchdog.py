@@ -54,7 +54,7 @@ class WatchdogTest(unittest.TestCase):
         return subprocess.run(
             ["sh", str(WATCHDOG)], capture_output=True, text=True, timeout=7,
             env={**os.environ, "SEKVYR_APP": str(self.root), "SEKVYR_WATCHDOG_STATE": str(self.state),
-                 "SEKVYR_HEARTBEAT": str(self.heartbeat), "SEKVYR_LANG": "en", "SEKVYR_WD_STRIKES": "1",
+                 "SEKVYR_WATCHDOG_SPARE": str(self.root / "spare"), "SEKVYR_HEARTBEAT": str(self.heartbeat), "SEKVYR_LANG": "en", "SEKVYR_WD_STRIKES": "1",
                  **self.env},
         )
 
@@ -66,6 +66,31 @@ class WatchdogTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(canary.read_text(), "keep\n")
         self.assertFalse(self.state.is_symlink())
+
+    @unittest.skipUnless(os.name == "posix" and os.geteuid() == 0, "root required")
+    def test_dead_panel_is_reported_when_the_state_cannot_be_written(self):
+        receiver, requests = self.receiver([200])
+        state = self.state
+        self.state = Path("/proc/sekvyr-test/watchdog.state")
+        self.env = {"SEKVYR_WD_STRIKES": "2", "SEKVYR_ALERT_WEBHOOK": receiver}
+        for expected in (0, 1, 1):
+            self.assertEqual(self.run_watchdog(ts=1, webhook=receiver).returncode in (0, 1), True)
+            self.assertEqual(len(requests), expected)
+        # The disk is back: the state moves back too, and the news is not repeated.
+        shutil.copyfile(self.root / "spare", state)
+        self.state = state
+        self.run_watchdog(ts=1, webhook=receiver)
+        self.assertEqual(len(requests), 1)
+        self.assertIn("problem", state.read_text())
+
+    def test_heartbeat_from_the_future_is_silence(self):
+        receiver, requests = self.receiver([200])
+        self.env = {"SEKVYR_ALERT_WEBHOOK": receiver}
+        self.run_watchdog(ts=int(time.time()) + 300, sealed=0, webhook=receiver)
+        self.assertEqual(requests, [])
+        self.run_watchdog(ts=int(time.time()) + 7200, sealed=0, webhook=receiver)
+        self.assertEqual(len(requests), 1)
+        self.assertIn(b"from the future", requests[0][1])
 
     def test_heartbeat_cannot_supply_curl_options(self):
         receiver, requests = self.receiver([200])

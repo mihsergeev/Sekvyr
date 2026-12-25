@@ -304,7 +304,8 @@ elif [ -d "$DIR" ] && [ -n "$(ls -A "$DIR" 2>/dev/null)" ]; then
     die "directory $DIR is not empty and is not a Sekvyr repository"
 else
     say "Cloning into $DIR"
-    command -v git >/dev/null 2>&1 || (apt-get update -qq && apt-get install -y -qq git) >/dev/null 2>&1
+    command -v git >/dev/null 2>&1 || (apt-get update -qq && apt-get install -y -qq git) >/dev/null 2>&1 ||
+        die "git is not installed and apt-get could not install it: install git and run this again"
     # Clone next to the target and move it into place: a clone interrupted
     # halfway leaves a non-empty directory without .git, and a retry can then
     # neither clone nor pull.
@@ -582,18 +583,24 @@ else
 fi
 
 # -- 8. Configuration --------------------------------------------------------
+# The value of a setting as compose reads it: the last line counts, without the
+# comment and the quotes.
+env_value() {
+    grep "^$1=" .env | tail -n 1 | cut -d= -f2- |
+        sed -e 's/[[:space:]]#.*$//' -e 's/[[:space:]]*$//' | tr -d "\"'"
+}
 if [ -f .env ]; then
     say ".env already exists — leaving it as is"
     FRESH=0
-    ENV_DOMAIN=$(grep '^SEKVYR_DOMAIN=' .env | cut -d= -f2- | tr -d '"')
-    ENV_ALLOW=$(grep '^SEKVYR_ALLOW_IPS=' .env | cut -d= -f2- | tr -d '"')
+    ENV_DOMAIN=$(env_value SEKVYR_DOMAIN)
+    ENV_ALLOW=$(env_value SEKVYR_ALLOW_IPS)
     if [ -n "$DOMAIN_ARG" ] && [ "$DOMAIN_ARG" != "$ENV_DOMAIN" ]; then
         say "--domain is ignored: .env keeps $ENV_DOMAIN. To move the panel, change SEKVYR_DOMAIN and SEKVYR_PANEL_URL in $DIR/.env and run docker compose up -d"
     fi
     if [ -n "$ALLOW_ARG" ] && [ "$ALLOW_ARG" != "$ENV_ALLOW" ]; then
         say "--allow-ips is ignored: .env keeps its own list. Change SEKVYR_ALLOW_IPS in $DIR/.env and run docker compose up -d frontend"
     fi
-    ENV_TZ=$(grep '^SEKVYR_TIMEZONE=' .env | cut -d= -f2- | tr -d '"')
+    ENV_TZ=$(env_value SEKVYR_TIMEZONE)
     if [ -n "$TZ_ARG" ] && [ "$TZ_ARG" != "$ENV_TZ" ]; then
         say "--timezone is ignored: .env keeps $ENV_TZ. Change SEKVYR_TIMEZONE in $DIR/.env and run docker compose up -d"
     fi
@@ -704,29 +711,6 @@ fi
 WRONG=0
 if [ "$BUILD" = "0" ] && [ -n "$RUNNING" ] && [ "$RUNNING" != "${TAG#v}" ]; then WRONG=1; fi
 
-# caddy gets the certificate after the containers are up, and without it the
-# address does not open. The machine API is not behind the allow-list, and curl
-# checks the certificate as a browser would. Asked through this server first: a
-# hosting without hairpin NAT does not answer on its own public address.
-CERT=1
-CERT_ERROR=""
-if [ "$ready" = "1" ] && [ "$WRONG" = "0" ] && command -v curl >/dev/null 2>&1; then
-    CERT=0
-    CHECK="https://$DOMAIN/api/v1/machine/install.sh"
-    say "Waiting for the certificate of $DOMAIN"
-    i=0
-    while [ $i -lt 20 ]; do
-        if CERT_ERROR=$(curl -q -fsS -o /dev/null --noproxy '*' --max-time 10 \
-                --resolve "$DOMAIN:443:127.0.0.1" "$CHECK" 2>&1 </dev/null) ||
-            curl -q -fsS -o /dev/null --max-time 10 "$CHECK" >/dev/null 2>&1 </dev/null; then
-            CERT=1
-            break
-        fi
-        i=$((i + 1))
-        sleep 3
-    done
-fi
-
 # -- 10. Maintenance ---------------------------------------------------------
 # Backups and the watchdog are installed right away, not "later": later never
 # comes, and a panel holding other people's secrets without backups is worse
@@ -756,6 +740,34 @@ fi
 if [ "$CRON" = "1" ] && [ -d /etc/cron.d ] && ! command -v cron >/dev/null 2>&1 &&
     ! command -v crond >/dev/null 2>&1 && ! command -v crontab >/dev/null 2>&1; then
     say "WARNING: cron is not installed here, so nightly backups and the watchdog will NOT run. Install it (apt install cron), the schedules are already in /etc/cron.d"
+fi
+
+# caddy gets the certificate after the containers are up, and without it the
+# address does not open. The machine API is not behind the allow-list, and curl
+# checks the certificate as a browser would. Asked through this server first: a
+# hosting without hairpin NAT does not answer on its own public address.
+# After the backups and the watchdog: a closed port 443 makes this wait long, and an
+# installation interrupted here must already have them. Ctrl-C only ends the wait.
+CERT=1
+CERT_ERROR=""
+if [ "$ready" = "1" ] && [ "$WRONG" = "0" ] && command -v curl >/dev/null 2>&1; then
+    CERT=0
+    CHECK="https://$DOMAIN/api/v1/machine/install.sh"
+    say "Waiting for the certificate of $DOMAIN"
+    i=0
+    UNTIL=$(($(date +%s) + 120))
+    trap 'i=20' INT
+    while [ $i -lt 20 ] && [ "$(date +%s)" -lt "$UNTIL" ]; do
+        if CERT_ERROR=$(curl -q -fsS -o /dev/null --noproxy '*' --max-time 10 \
+                --resolve "$DOMAIN:443:127.0.0.1" "$CHECK" 2>&1 </dev/null) ||
+            curl -q -fsS -o /dev/null --max-time 10 "$CHECK" >/dev/null 2>&1 </dev/null; then
+            CERT=1
+            break
+        fi
+        i=$((i + 1))
+        sleep 3 || true
+    done
+    trap - INT
 fi
 
 # Passwords are printed once: the owner password on the first install that

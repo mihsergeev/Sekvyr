@@ -491,6 +491,23 @@ class QuickstartReleaseTest(unittest.TestCase):
         self.assertIn("443", result.stdout)
 
     @both_installers
+    def test_address_is_the_last_line_without_a_comment(self, installer):
+        self.installed("1.1.0")
+        self.publish("1.1.0")
+        env_file = self.panel / ".env"
+        env_file.write_text("SEKVYR_DOMAIN=old.example.invalid\n" + env_file.read_text().replace(
+            "=panel.example.invalid", '="panel.example.invalid"  # ours'))
+        result = self.run_script(installer)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("old.example.invalid", result.stdout + self.log.read_text())
+        self.assertIn("https://panel.example.invalid/api/v1/machine/install.sh", self.log.read_text())
+
+    @both_installers
+    def test_backups_do_not_wait_for_the_certificate(self, installer):
+        script = (OPS / installer).read_text()
+        self.assertLess(script.index("$CRON_NAME-watchdog"), script.index('CHECK="https://$DOMAIN'))
+
+    @both_installers
     def test_env_with_windows_line_ends_keeps_the_own_overlay(self, installer):
         self.installed("1.1.0", overlay="services: {}\n")
         self.publish("1.1.0")

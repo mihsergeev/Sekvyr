@@ -302,7 +302,8 @@ elif [ -d "$DIR" ] && [ -n "$(ls -A "$DIR" 2>/dev/null)" ]; then
     die "каталог $DIR не пуст и это не репозиторий Sekvyr"
 else
     say "Клонирую в $DIR"
-    command -v git >/dev/null 2>&1 || (apt-get update -qq && apt-get install -y -qq git) >/dev/null 2>&1
+    command -v git >/dev/null 2>&1 || (apt-get update -qq && apt-get install -y -qq git) >/dev/null 2>&1 ||
+        die "git не установлен, и apt-get не смог его поставить: установите git и запустите снова"
     # Клонируем рядом и переносим готовое: клон, оборванный на середине, иначе
     # оставляет непустой каталог без .git, после чего повтор невозможен - ни
     # клонировать (занято), ни обновить (не репозиторий).
@@ -578,18 +579,24 @@ else
 fi
 
 # -- 8. Настройки ------------------------------------------------------------
+# Значение настройки так, как его читает compose: считается последняя строка, без
+# комментария и кавычек.
+env_value() {
+    grep "^$1=" .env | tail -n 1 | cut -d= -f2- |
+        sed -e 's/[[:space:]]#.*$//' -e 's/[[:space:]]*$//' | tr -d "\"'"
+}
 if [ -f .env ]; then
     say ".env уже есть — оставляю как есть"
     FRESH=0
-    ENV_DOMAIN=$(grep '^SEKVYR_DOMAIN=' .env | cut -d= -f2- | tr -d '"')
-    ENV_ALLOW=$(grep '^SEKVYR_ALLOW_IPS=' .env | cut -d= -f2- | tr -d '"')
+    ENV_DOMAIN=$(env_value SEKVYR_DOMAIN)
+    ENV_ALLOW=$(env_value SEKVYR_ALLOW_IPS)
     if [ -n "$DOMAIN_ARG" ] && [ "$DOMAIN_ARG" != "$ENV_DOMAIN" ]; then
         say "--domain не применен: в .env остался $ENV_DOMAIN. Чтобы перенести панель, поправьте SEKVYR_DOMAIN и SEKVYR_PANEL_URL в $DIR/.env и выполните docker compose up -d"
     fi
     if [ -n "$ALLOW_ARG" ] && [ "$ALLOW_ARG" != "$ENV_ALLOW" ]; then
         say "--allow-ips не применен: в .env остался прежний список. Поправьте SEKVYR_ALLOW_IPS в $DIR/.env и выполните docker compose up -d frontend"
     fi
-    ENV_TZ=$(grep '^SEKVYR_TIMEZONE=' .env | cut -d= -f2- | tr -d '"')
+    ENV_TZ=$(env_value SEKVYR_TIMEZONE)
     if [ -n "$TZ_ARG" ] && [ "$TZ_ARG" != "$ENV_TZ" ]; then
         say "--timezone не применен: в .env остался $ENV_TZ. Поправьте SEKVYR_TIMEZONE в $DIR/.env и выполните docker compose up -d"
     fi
@@ -700,29 +707,6 @@ fi
 WRONG=0
 if [ "$BUILD" = "0" ] && [ -n "$RUNNING" ] && [ "$RUNNING" != "${TAG#v}" ]; then WRONG=1; fi
 
-# Сертификат caddy получает уже после запуска, и без него адрес не
-# открывается. Машинный API не закрыт списком адресов, а curl проверяет
-# сертификат так же, как браузер. Сначала спрашиваем сам этот сервер: не всякий
-# хостинг пускает сервер на его же внешний адрес.
-CERT=1
-CERT_ERROR=""
-if [ "$ready" = "1" ] && [ "$WRONG" = "0" ] && command -v curl >/dev/null 2>&1; then
-    CERT=0
-    CHECK="https://$DOMAIN/api/v1/machine/install.sh"
-    say "Жду сертификат для $DOMAIN"
-    i=0
-    while [ $i -lt 20 ]; do
-        if CERT_ERROR=$(curl -q -fsS -o /dev/null --noproxy '*' --max-time 10 \
-                --resolve "$DOMAIN:443:127.0.0.1" "$CHECK" 2>&1 </dev/null) ||
-            curl -q -fsS -o /dev/null --max-time 10 "$CHECK" >/dev/null 2>&1 </dev/null; then
-            CERT=1
-            break
-        fi
-        i=$((i + 1))
-        sleep 3
-    done
-fi
-
 # -- 10. Обслуживание --------------------------------------------------------
 # Бэкапы и сторож ставятся сразу, а не "потом": потом не наступает, а панель с
 # чужими секретами без бэкапов хуже, чем её отсутствие. Расписание запускает
@@ -751,6 +735,34 @@ fi
 if [ "$CRON" = "1" ] && [ -d /etc/cron.d ] && ! command -v cron >/dev/null 2>&1 &&
     ! command -v crond >/dev/null 2>&1 && ! command -v crontab >/dev/null 2>&1; then
     say "ВНИМАНИЕ: cron здесь не установлен, ночные бэкапы и сторож работать НЕ будут. Поставьте его (apt install cron), расписания уже лежат в /etc/cron.d"
+fi
+
+# Сертификат caddy получает уже после запуска, и без него адрес не
+# открывается. Машинный API не закрыт списком адресов, а curl проверяет
+# сертификат так же, как браузер. Сначала спрашиваем сам этот сервер: не всякий
+# хостинг пускает сервер на его же внешний адрес.
+# После бэкапов и сторожа: при закрытом порте 443 ожидание долгое, и установка,
+# оборванная здесь, уже должна их иметь. Ctrl-C прерывает только ожидание.
+CERT=1
+CERT_ERROR=""
+if [ "$ready" = "1" ] && [ "$WRONG" = "0" ] && command -v curl >/dev/null 2>&1; then
+    CERT=0
+    CHECK="https://$DOMAIN/api/v1/machine/install.sh"
+    say "Жду сертификат для $DOMAIN"
+    i=0
+    UNTIL=$(($(date +%s) + 120))
+    trap 'i=20' INT
+    while [ $i -lt 20 ] && [ "$(date +%s)" -lt "$UNTIL" ]; do
+        if CERT_ERROR=$(curl -q -fsS -o /dev/null --noproxy '*' --max-time 10 \
+                --resolve "$DOMAIN:443:127.0.0.1" "$CHECK" 2>&1 </dev/null) ||
+            curl -q -fsS -o /dev/null --max-time 10 "$CHECK" >/dev/null 2>&1 </dev/null; then
+            CERT=1
+            break
+        fi
+        i=$((i + 1))
+        sleep 3 || true
+    done
+    trap - INT
 fi
 
 # Пароли печатаются один раз: пароль владельца при первой установке, которая

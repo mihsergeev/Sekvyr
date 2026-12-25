@@ -146,6 +146,30 @@ esac'''
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(list((root / "backups").glob("*.part")), [])
 
+    def test_rotation_keeps_the_backup_of_a_failed_update(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "backups").mkdir()
+            old = [root / f"backups/sekvyr-2026090{day}-031700.sql.sealed" for day in (1, 2, 3)]
+            for age, path in enumerate(reversed(old)):
+                path.touch()
+                os.utime(path, (1e9 - age, 1e9 - age))
+            (root / ".update-undo").write_text(f"from=abc\nbackup={old[0]}\n")
+            result = self.run_backup(root, f"echo {FIXTURE_PASSWORD}", settings="SEKVYR_BACKUP_KEEP=1\n")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual([path.exists() for path in old], [True, False, False])
+
+    def test_settings_are_read_as_compose_reads_them(self):
+        lines = {"K=14": "14", "K= 14": "14", "K =14": "14", "  K=14": "14", "export K=14": "14", "K=14\r": "14",
+                 "K=1\nK=2": "2", 'K="a #b"  # ours': "a #b", "K='a \"b\"'": 'a "b"', "K=a#b": "a#b", "K=a # b": "a",
+                 "K=a=b": "a=b", "XK=1": "none", "K=": "none", "#K=1": "none"}
+        for line, value in lines.items():
+            with self.subTest(line=line), tempfile.TemporaryDirectory() as directory:
+                (Path(directory) / ".env").write_bytes(line.encode() + b"\n")
+                got = subprocess.check_output(["sh", "-c", '. "$0"; setting K none', str(BACKUP.with_name("host-io.sh"))],
+                                              text=True, env={"PATH": os.environ["PATH"], "APP": directory})
+                self.assertEqual(got, value)
+
     def test_missing_offsite_copy_is_not_a_missing_backup(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
