@@ -5,6 +5,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   // Под своим именем: иначе он перекрывает браузерный KeyboardEvent, который
   // нужен обработчику на window.
   type KeyboardEvent as ReactKeyboardEvent,
@@ -61,7 +62,7 @@ import {
   rememberKey,
   sealValue,
   unlockProjectKey,
-  type Bytes,
+  watchKeys,
 } from './e2e'
 import { forgetLater } from './clipboard'
 import { ConfigViewModal } from './ConfigView'
@@ -392,9 +393,7 @@ export function EnvironmentPage({
   const [error, setError] = useState('')
   // Ключ e2e-проекта живет в памяти вкладки: ни в хранилище браузера, ни в
   // адресе, ни тем более на сервере.
-  const [projectKey, setProjectKey] = useState<Bytes | null>(
-    projectId ? keyFor(projectId) : null,
-  )
+  const projectKey = useSyncExternalStore(watchKeys, () => (projectId ? keyFor(projectId) : null))
   const keyRevision = useRef(0)
   useLayoutEffect(() => () => { keyRevision.current += 1 }, [envId, projectId, e2e])
 
@@ -520,12 +519,6 @@ export function EnvironmentPage({
     window.addEventListener('beforeunload', warn)
     return () => window.removeEventListener('beforeunload', warn)
   }, [opened])
-
-  // Режим могли включить только что, в окне настроек: ключ уже лежит в памяти
-  // вкладки, и спрашивать пароль заново было бы странно.
-  useEffect(() => {
-    setProjectKey(projectId ? keyFor(projectId) : null)
-  }, [projectId, e2e])
 
   // Ключ окружения у сервера - "группа/проект/окружение"; группу знает адрес
   // страницы. По нему из отчета агента находится нужное приложение.
@@ -1014,13 +1007,14 @@ export function EnvironmentPage({
     return plain
   }
 
-  async function unlock() {
+  /** true, когда ключ проекта открыт. */
+  async function unlock(): Promise<boolean> {
     const session = sessionStamp()
     const revision = ++keyRevision.current
     try {
       const wrap = await getE2eWrap(projectId)
       requireCurrentSession(session)
-      if (revision !== keyRevision.current) return
+      if (revision !== keyRevision.current) return false
       const answer = await ask({
         title: t('Пароль проекта'),
         text: t(
@@ -1029,27 +1023,43 @@ export function EnvironmentPage({
         submit: t('Открыть'),
         fields: [{ name: 'password', label: t('Пароль проекта'), type: 'password' }],
       })
-      if (!answer) return
+      if (!answer) return false
       const key = await unlockProjectKey(wrap, answer.password)
       requireCurrentSession(session)
-      if (revision !== keyRevision.current) return
+      if (revision !== keyRevision.current) return false
       if (!key) {
         setError(t('Пароль не подошёл'))
-        return
+        return false
       }
       rememberKey(projectId, key)
-      setProjectKey(key)
       setError('')
       setOpened({})
+      return true
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
+      return false
     }
   }
 
-  function lock() {
+  /** Окно нового ключа. Пароль проекта - до него: из открытого окна его не
+   *  ввести, и набранное пришлось бы бросить. */
+  async function addKey() {
+    if (!e2e || projectKey || (await unlock())) setModal({ kind: 'new' })
+  }
+
+  async function lock() {
+    if (
+      Object.values(opened).some(edited) &&
+      !(await confirm({
+        title: t('Закрыть без сохранения?'),
+        text: t('Набранное не сохранено и пропадет.'),
+        submit: t('Запереть'),
+        danger: true,
+      }))
+    )
+      return
     keyRevision.current += 1
     forgetKey(projectId)
-    setProjectKey(null)
     setOpened({})
     setModal(null)
   }
@@ -1074,10 +1084,12 @@ export function EnvironmentPage({
       submit: t('Перенести'),
       fields: [{ name: 'path', label: t('Папка'), value: rows[0].path, placeholder: '/infra' }],
       send: async (a) => {
-        const target = a.path.trim() || '/'
+        const target = `/${a.path.trim().split('/').filter(Boolean).join('/')}`
+        let name = ''
         try {
-          while (left.length > 0) {
-            const row = left[0]
+          // Ключ, который уже лежит в этой папке, сервер переносить откажется.
+          for (const row of left.filter((one) => one.path !== target)) {
+            name = row.name
             const done = await renameSecret(envId, {
               name: row.name,
               path: row.path,
@@ -1085,13 +1097,14 @@ export function EnvironmentPage({
               new_path: target,
             })
             carry(key(row), key(done), done.version)
-            left.shift()
+            left.splice(left.indexOf(row), 1)
           }
         } catch (e) {
           // Часть ключей могла переехать: список под окном это показывает, а
           // повтор берется за оставшиеся.
           void reload()
-          throw e
+          if (e instanceof DOMException) throw e
+          throw new Error(`${name}: ${e instanceof Error ? e.message : String(e)}`)
         }
       },
     })
@@ -1443,7 +1456,7 @@ export function EnvironmentPage({
           {projectKey
             ? t('Значения этого проекта шифруются в браузере. Ключ открыт в этой вкладке.')
             : t('Значения этого проекта шифруются в браузере: без пароля проекта их не прочитать.')}{' '}
-          <button className="ghost small-btn" onClick={projectKey ? lock : () => void unlock()}>
+          <button className="ghost small-btn" onClick={() => void (projectKey ? lock() : unlock())}>
             {projectKey ? t('Запереть') : t('Ввести пароль проекта')}
           </button>
         </div>
@@ -1464,7 +1477,7 @@ export function EnvironmentPage({
             </span>
           )}
           {can.write && (
-            <button onClick={() => setModal({ kind: 'new' })}>{t('Добавить ключ')}</button>
+            <button onClick={() => void addKey()}>{t('Добавить ключ')}</button>
           )}
           {can.write && visible.length > 1 && (
             <button className="ghost" onClick={() => (picking ? unpick() : setPicking(true))}>
@@ -1578,7 +1591,7 @@ export function EnvironmentPage({
                 </p>
                 {can.write && (
                   <div className="row-actions">
-                    <button onClick={() => setModal({ kind: 'new' })}>{t('Добавить ключ')}</button>
+                    <button onClick={() => void addKey()}>{t('Добавить ключ')}</button>
                     {/* В e2e-проекте импорта нет и здесь: файл ушел бы на сервер
                         открытым текстом, ради сокрытия которого режим включали. */}
                     {!e2e && (
@@ -2391,7 +2404,12 @@ export function EnvironmentPage({
           secret={modal.secret}
           reveal={incoming}
           onClose={() => setModal(null)}
-          onChanged={() => void reload()}
+          onChanged={() => {
+            // Открытая строка показывала бы значение до отката.
+            const id = key(modal.secret)
+            if (opened[id] && !edited(opened[id])) hide(id)
+            void reload()
+          }}
         />
       )}
 

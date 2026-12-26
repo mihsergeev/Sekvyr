@@ -52,7 +52,7 @@ export function ProjectSettingsModal({
 }) {
   const { t } = useI18n()
   const auth = useAuth()
-  const { ask, confirm } = useDialogs()
+  const { ask, confirm, notify } = useDialogs()
   const startOperation = useOperationScope(project.id)
   const [title, setTitle] = useState(project.title)
   const [group, setGroup] = useState(project.group_name)
@@ -138,15 +138,18 @@ export function ProjectSettingsModal({
     try {
       const out = await exportProject(project.id)
       if (!current()) return
-      const blob = new Blob([out.text], { type: 'text/plain;charset=utf-8' })
+      // Молчать о пропущенных нельзя: неполный файл принимают за полный. Пометка
+      // и в самом файле: открывают его потом и не всегда те же люди.
+      const missing = out.skipped.length ? `${t('не попали в файл')}: ${out.skipped.join(', ')}` : ''
+      const blob = new Blob([missing && `# Sekvyr: ${missing}\n`, out.text], { type: 'text/plain;charset=utf-8' })
       const link = document.createElement('a')
       link.href = URL.createObjectURL(blob)
       link.download = `${project.slug}.env`
       link.click()
       URL.revokeObjectURL(link.href)
-      if (out.skipped.length) {
-        // Молчать о пропущенных нельзя: неполный файл принимают за полный.
-        setNote(`${t('не попали в файл')}: ${out.skipped.join(', ')}`)
+      if (missing) {
+        setNote(missing)
+        void notify(t('Файл неполный'), missing)
       }
     } catch (e) {
       if (current()) setError(e instanceof Error ? e.message : String(e))

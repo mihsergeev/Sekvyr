@@ -3368,11 +3368,13 @@ button.key-note-ok {
   height: 88px;
 }
 
+/* height, а не max-height: у SVG с одним viewBox своего размера нет, и в
+   строчном flex такая картинка получала нулевую ширину. */
 .brand-custom img {
   display: block;
   width: auto;
   max-width: 220px;
-  max-height: 100%;
+  height: 100%;
   object-fit: contain;
 }
 

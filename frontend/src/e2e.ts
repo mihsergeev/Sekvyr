@@ -245,12 +245,25 @@ export async function wrapForMachine(
 /** Ключ проекта живет только в памяти вкладки: ни localStorage, ни куки. */
 const unlocked = new Map<number, Bytes>()
 
+/* Пароль вводят и в настройках проекта, поверх открытой страницы окружения:
+ * без подписки она продолжала бы считать проект запертым. */
+const watchers = new Set<() => void>()
+
+export function watchKeys(watcher: () => void): () => void {
+  watchers.add(watcher)
+  return () => {
+    watchers.delete(watcher)
+  }
+}
+
 export function rememberKey(projectId: number, key: Bytes): void {
   unlocked.set(projectId, key)
+  watchers.forEach((watcher) => watcher())
 }
 
 export function forgetKey(projectId: number): void {
   unlocked.delete(projectId)
+  watchers.forEach((watcher) => watcher())
 }
 
 export function keyFor(projectId: number): Bytes | null {
@@ -261,4 +274,5 @@ export function keyFor(projectId: number): Bytes | null {
  *  остаются в памяти вкладки. */
 export function forgetAllKeys(): void {
   unlocked.clear()
+  watchers.forEach((watcher) => watcher())
 }

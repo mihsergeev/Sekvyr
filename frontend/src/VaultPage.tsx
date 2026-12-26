@@ -24,6 +24,7 @@ import { ErrorNote, WarnNote } from './Notes'
 import { useI18n } from './i18n'
 import { serverText } from './serverText'
 import { useEscape } from './useEscape'
+import { usePoll } from './usePoll'
 
 /* Экран корневого ключа.
  *
@@ -131,6 +132,20 @@ export function VaultPage({ onStatus }: { onStatus?: (s: VaultStatus) => void })
   useEffect(() => {
     void reload()
   }, [reload])
+
+  // Доли вводят несколько человек со своих мест: счет и само отпирание должны
+  // быть видны каждому. Отказ опроса молчит, его покажет действие человека.
+  const refresh = useCallback(() => {
+    const session = sessionStamp()
+    const request = ++statusRequest.current
+    void vaultStatus().then((fresh) => {
+      if (!mounted.current || request !== statusRequest.current || !isCurrentSession(session)) return
+      if (typeof fresh?.sealed !== 'boolean') return
+      setStatus(fresh)
+      onStatus?.(fresh)
+    }, () => {})
+  }, [onStatus])
+  usePoll(refresh, 6_000, Boolean(status?.initialized && status.sealed) && !busy && !hasMaterial)
 
   async function run(action: (current: () => boolean) => Promise<void>, kind: NonNullable<typeof busy> = 'action') {
     const session = sessionStamp()

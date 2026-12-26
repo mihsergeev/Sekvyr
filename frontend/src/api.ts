@@ -1217,7 +1217,10 @@ export async function buildEmergencyArchive(body: {
     sessionGone(res.status, session.token)
     throw new ApiError(errorText(parsed, res.status), res.status)
   }
-  const archive = await res.blob()
+  const archive = await res.blob().catch((e: unknown) => {
+    if (e instanceof DOMException && e.name === 'AbortError') throw e
+    throw new ApiError(tr('Нет связи с панелью: проверьте сеть и повторите'), 0)
+  })
   requireCurrentSession(session)
   return archive
 }

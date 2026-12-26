@@ -243,8 +243,8 @@ const EN: Record<string, string> = {
   'копии записей вне этой базы нет': 'there is no copy of the entries outside this database',
   'Панель сообщает о том, о чём нельзя узнать позже: сейф заперли или открыли, вход заблокирован после серии попыток, собран аварийный архив, журнал перестал сходиться. Раз в несколько часов она обходит значения и сообщает о новых замечаниях — заготовка вместо пароля в проде найдётся сама.':
     'The panel reports what cannot be found out later: the vault was locked or unlocked, sign-in was blocked after a burst of attempts, an emergency archive was built, the audit chain stopped matching. Every few hours it goes through the values and reports new findings, so a placeholder left where a production password should be gets noticed without anyone looking for it.',
-  'В файл попадут ВСЕ значения всех окружений открытым текстом, защищённые только вашим паролем. Сборка попадёт в журнал и в оповещения. Продолжать?':
-    'The file will hold ALL values of all environments in plain text, protected only by your password. Building it goes into the audit log and the alerts. Continue?',
+  'В файл попадут ВСЕ значения всех окружений открытым текстом, защищённые только вашим паролем. Проекты с шифрованием в браузере войдут без значений: панель их не знает. Сборка попадёт в журнал и в оповещения. Продолжать?':
+    'The file will hold ALL values of all environments in plain text, protected only by your password. Projects with browser-side encryption go in without values: the panel does not know them. Building it goes into the audit log and the alerts. Continue?',
   'Открыть его без панели: python3 ops/breakglass.py env <файл> группа/проект/окружение':
     'Open it without the panel: python3 ops/breakglass.py env <file> group/project/environment',
   'Архив отвечает на вопрос «панели нет, корневого ключа нет, а прод надо поднять сейчас». Все значения одним файлом под вашим паролем; открывает его ops/breakglass.py без панели и без сети.':
@@ -288,6 +288,7 @@ const EN: Record<string, string> = {
   'каждое окружение своим блоком; попадёт только то, что вам разрешено читать':
     'each environment as its own block; only what you may read gets in',
   'не попали в файл': 'left out of the file',
+  'Файл неполный': 'The file is incomplete',
   'поиск одинаковых значений': 'search for identical values',
   'выгрузка проекта': 'project export',
   'на весь проект': 'whole project',
