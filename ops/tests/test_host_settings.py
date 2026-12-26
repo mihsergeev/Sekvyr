@@ -52,6 +52,19 @@ class HostSettingsTest(unittest.TestCase):
             self.assertIn("- ./data:/data:z\n", text, name)
             self.assertIn('security_opt: ["label=disable"]', text, name)
 
+    def test_files_of_a_private_checkout_are_readable_in_the_images(self):
+        # COPY keeps the modes: under umask 077 the panel could not read its own files.
+        for name, folders in (("backend/Dockerfile", ["app", "alembic"]), ("frontend/Dockerfile", [])):
+            text = (ROOT / name).read_text(encoding="utf-8")
+            final = text[text.rindex("\nFROM "):]
+            normalized = re.search(r"^RUN chmod -R a\+rX,go-w (.*?) &&", final, re.M)
+            self.assertEqual(normalized[1].split() if normalized else [], folders, name)
+            for line in re.findall(r"^COPY .*$", final, re.M):
+                if "--from=" in line or line.split()[-1] in [f"./{folder}" for folder in folders]:
+                    continue
+                self.assertIn("--chmod=", line, name)
+        self.assertIn("chmod -R a+rX dist", (ROOT / "frontend/Dockerfile").read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

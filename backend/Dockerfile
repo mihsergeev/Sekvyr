@@ -47,7 +47,7 @@ WORKDIR /srv
 # Что список покрывает pyproject, проверяет второй шаг, уже без сети. pip после
 # установки не нужен, а в образе он только добавляет находок сканерам и
 # способов что-то доставить в работающий контейнер.
-COPY backend/pyproject.toml backend/constraints.txt ./
+COPY --chmod=0644 backend/pyproject.toml backend/constraints.txt ./
 RUN python -c "import tomllib; print('\n'.join(tomllib.load(open('pyproject.toml', 'rb'))['project']['dependencies']))" > /tmp/requirements.txt && \
     pip install --no-cache-dir --root-user-action=ignore --require-hashes -r constraints.txt && \
     pip install --no-cache-dir --root-user-action=ignore --no-index --dry-run -q -r /tmp/requirements.txt && \
@@ -60,9 +60,11 @@ RUN python -c "import tomllib; print('\n'.join(tomllib.load(open('pyproject.toml
 # выполнится после перезапуска. Байт-код собирается здесь же: во время работы
 # его некуда записать.
 COPY backend/app ./app
-COPY backend/alembic.ini ./
+COPY --chmod=0644 backend/alembic.ini ./
 COPY backend/alembic ./alembic
-# Normalize access even when the source was staged inside a private directory.
+# Normalize access even when the source was staged inside a private directory:
+# COPY keeps the modes of a checkout made under umask 077. Single files get
+# theirs from --chmod.
 RUN chmod -R a+rX,go-w app alembic && python -m compileall -q app alembic
 # Пакет app находится из любого каталога: alembic, uvicorn и разовые python -c
 # из ops/*.sh.
@@ -74,8 +76,7 @@ COPY --chmod=0644 agent/install.sh /srv/agent/install.sh
 # Подписанное описание версии: по нему нода решает, ставить ли обновление.
 COPY --chmod=0644 agent/manifest.json /srv/agent/manifest.json
 
-COPY backend/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
-RUN chmod +x /usr/local/bin/docker-entrypoint.sh
+COPY --chmod=0755 backend/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 
 EXPOSE 8000
 ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
