@@ -4,6 +4,86 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [1.2.8] - 2026-12-27
+
+A fourth review of the whole project after 1.2.7. No critical or high severity
+problems were found.
+
+### Fixed
+
+Data and access:
+
+- A database connection lost during the commit of a root key change no longer
+  erases the only copy of the new key. The panel waits until the database has
+  finished that transaction and only then decides which key is the current one.
+- A policy for a folder name that cannot exist is refused instead of being
+  accepted without any effect. Folder names have no invisible characters, and
+  names of projects and environments cannot end with a line break.
+- Failed sign-ins recorded while the clock ran ahead no longer lock the address
+  after the clock is corrected.
+- One damaged row no longer breaks the whole emergency archive.
+
+Interface:
+
+- A custom SVG logo without a width is shown again.
+- Locking a project encrypted in the browser asks about an unsaved edit, and a
+  new key asks for the project password before its window opens.
+- An open value is closed after a rollback, moving keys to a folder skips those
+  already there, and the vault page notices key shares entered elsewhere.
+- An incomplete project export says so in the window and in the file.
+- A wrong name in the window that deletes a server or a cluster is reported in
+  that window.
+
+Agent 1.0.11:
+
+- After an update from 1.0.9 or earlier `sekvyr rm` and `--uninstall` again
+  remove the file of an application outside `/run/sekvyr` if its content is what
+  the agent wrote.
+- The agent warns about values that the reader of the file cannot take: longer
+  than 128 KiB, and for systemd names with a dot, a hyphen, a non-Latin letter
+  or a leading digit.
+- `sekvyr add -o` accepts a relative path, and the installer refuses one in
+  `--out` instead of finishing without a file.
+- A command after a change is run even if the agent was killed right after it
+  had written the file.
+
+Host scripts and images:
+
+- A retry of an interrupted update offers the backup that has the latest data,
+  and says where later data is otherwise. This works for builds from source too.
+- The panel and caddy start with SELinux support switched on in Docker, and the
+  first backup can read the password it has just created.
+- Images built from a checkout made under umask 077 can read their files.
+- Health checks do not go through a proxy set for the Docker client.
+- `restore.sh` and the documentation name the way around a damaged database.
+
+Operator 0.1.7:
+
+- Several large admission requests at once can no longer use up the memory of
+  the fencer.
+
+### Changed
+
+- FastAPI, python-dotenv and the Go `x` modules are updated.
+- The images carry the licenses of the libraries built into them, and the SBOM
+  of the frontend lists its npm packages.
+- `latest` of the agent image follows the newest version, also when a release is
+  retried.
+- The threat model says that the folder of a key is not bound to its value by
+  the encryption, and the security model no longer claims that CSP stops a
+  tampered script.
+
+### Upgrade notes
+
+- There are no database migrations.
+- Agents update to 1.0.11 by themselves. If a server runs two instances of agent
+  1.0.5-1.0.7, restart the second service by hand after the update.
+- The Helm values and CRDs of the operator have not changed.
+- A running caddy is not changed by the update: see
+  [docs/install.md](docs/install.md), "Upgrading caddy". On a host with SELinux
+  support in Docker add `:z` and `security_opt` to its `compose.yml` as shown
+  there.
+
 ## [1.2.7] - 2026-12-26
 
 A third review of the whole project after 1.2.6. No critical or high severity
@@ -904,6 +984,9 @@ First public release.
   the panel from source by itself. The agent image for Kubernetes is built for
   amd64 and arm64.
 
+[1.2.8]: https://github.com/mihsergeev/Sekvyr/releases/tag/v1.2.8
+[1.2.7]: https://github.com/mihsergeev/Sekvyr/releases/tag/v1.2.7
+[1.2.6]: https://github.com/mihsergeev/Sekvyr/releases/tag/v1.2.6
 [1.2.5]: https://github.com/mihsergeev/Sekvyr/releases/tag/v1.2.5
 [1.2.4]: https://github.com/mihsergeev/Sekvyr/releases/tag/v1.2.4
 [1.2.3]: https://github.com/mihsergeev/Sekvyr/releases/tag/v1.2.3

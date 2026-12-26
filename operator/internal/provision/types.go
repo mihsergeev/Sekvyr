@@ -15,7 +15,7 @@ import (
 	"github.com/mihsergeev/Sekvyr/operator/internal/recovery"
 )
 
-const Version = "0.1.6"
+const Version = "0.1.7"
 const MaxInputBytes = 64 << 20
 
 var ErrInvalid = errors.New("ProvisionInputInvalid")
