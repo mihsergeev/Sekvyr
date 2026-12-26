@@ -155,6 +155,8 @@ if [ ! -s "$PASS_FILE" ]; then
         trap 'rm -f "$tmp/password"; rmdir "$tmp"' EXIT
         mkdir -p "$APP/secret" && printf '%s' "$backup_password" > "$tmp/password" || exit 1
         chown 10001:10001 "$tmp/password" 2>/dev/null || true
+        # mv сохраняет метку SELinux из /tmp, и контейнер пароль не прочел бы.
+        chcon --reference="$APP/secret" "$tmp/password" 2>/dev/null || true
         mv -fT -- "$tmp/password" "$PASS_FILE"
     ); then
         fail "$(msg 'не удалось сохранить пароль бэкапов' 'could not save the backup password')"

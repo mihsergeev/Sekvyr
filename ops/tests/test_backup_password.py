@@ -24,6 +24,7 @@ class BackupPasswordTest(unittest.TestCase):
         for name, script in {
             "openssl": openssl,
             "chown": "exit 0",
+            "chcon": 'echo "$1" > chcon-called',
             "rsync": rsync,
             "docker": docker or '''case "$*" in
     'compose ps') exit 0;;
@@ -51,6 +52,8 @@ esac''',
             root = Path(directory)
             result = self.run_backup(root, f"echo {FIXTURE_PASSWORD}")
             output = result.stdout + result.stderr
+            # A file moved from /tmp keeps its SELinux label, and the container could not open it.
+            self.assertEqual((root / "chcon-called").read_text().strip(), f"--reference={root}/secret")
             self.assertEqual(result.returncode, 0, output)
             self.assertNotIn(FIXTURE_PASSWORD, output)
             path = root / "secret/backup.pass"
