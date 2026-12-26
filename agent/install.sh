@@ -265,6 +265,13 @@ fi
 # обратный слеш раскрывает сам. Такой путь проще не принять, чем экранировать.
 unit_path() {
     case "$2" in
+        ""|/*) ;;
+        *)
+            msg "путь $1 должен быть полным, от корня: служба работает не из этого каталога" \
+                "the $1 path must be absolute: the service does not run from this directory" >&2
+            exit 2 ;;
+    esac
+    case "$2" in
         *" "*|*"'"*|*'"'*|*'\'*|*%*|*'$'*)
             msg "в пути $1 не должно быть пробела, кавычек, \\, % и \$: systemd прочтет его иначе" \
                 "the $1 path must not contain a space, quotes, \\, % or \$: systemd would read it differently" >&2

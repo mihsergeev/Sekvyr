@@ -947,25 +947,61 @@ func warnSkipped(app string, names []string) {
 }
 
 // warnValues говорит о ключах, которые в файле значат не то, чего ждут:
-// перекрытых одноименным из другой папки и тех, где есть возврат каретки.
-// Значения не печатает. Зовется, как и warnSkipped, только при записи файла.
+// перекрытых одноименным из другой папки, с возвратом каретки, слишком длинных
+// для окружения процесса и тех, что не примет systemd. Значения не печатает.
+// Зовется, как и warnSkipped, только при записи файла.
 func warnValues(app string, values []value) {
 	kept, shadowed := effective(values)
 	for _, name := range shadowed {
 		fmt.Fprintf(os.Stderr, tr("sekvyr: %s: ключ %q перекрыт одноименным из другой папки: в файле окружения папок нет\n",
 			"sekvyr: %s: key %q is shadowed by a key with the same name in another folder: an environment file has no folders\n"), app, name)
 	}
+	var foreign []string
 	for _, v := range kept {
-		if strings.ContainsRune(v.Value, 0) && !fileBadName(v.Name) {
+		if fileBadName(v.Name) {
+			continue // о нем сказал warnSkipped
+		}
+		if !systemdName(v.Name) {
+			foreign = append(foreign, v.Name)
+		}
+		if strings.ContainsRune(v.Value, 0) {
 			fmt.Fprintf(os.Stderr, tr("sekvyr: %s: ключ %q пропущен - в значении нулевой символ, и файл с ним не прочтут ни systemd, ни docker compose; исправьте значение в панели\n",
 				"sekvyr: %s: key %q skipped, its value has a NUL character and neither systemd nor docker compose would read the file; fix the value in the panel\n"), app, v.Name)
 			continue
 		}
-		if strings.Contains(v.Value, "\r") && !fileBadName(v.Name) {
+		if len(v.Name)+1+len(v.Value) >= maxEnvString {
+			fmt.Fprintf(os.Stderr, tr("sekvyr: %s: ключ %q длиннее 128 КиБ и не поместится в переменную окружения: приложение, которому compose или systemd передаст этот файл, не запустится. Уберите ключ из окружения и храните его отдельным файлом\n",
+				"sekvyr: %s: key %q is longer than 128 KiB and will not fit into an environment variable: an application given this file by compose or systemd will not start. Remove the key from the environment and keep it as a separate file\n"), app, v.Name)
+		}
+		if strings.ContainsFunc(v.Value, noncharacter) {
+			fmt.Fprintf(os.Stderr, tr("sekvyr: %s: в значении ключа %q есть символ, запрещенный в тексте Unicode (вроде U+FFFF): EnvironmentFile systemd не прочтет из-за него весь файл; исправьте значение в панели\n",
+				"sekvyr: %s: the value of key %q has a Unicode noncharacter (such as U+FFFF): systemd EnvironmentFile will refuse the whole file because of it; fix the value in the panel\n"), app, v.Name)
+		}
+		if strings.Contains(v.Value, "\r") {
 			fmt.Fprintf(os.Stderr, tr("sekvyr: %s: в значении ключа %q есть возврат каретки (переносы строк Windows): docker compose прочтет его верно, а EnvironmentFile systemd - как два символа \\r. Уберите его в панели или запускайте через sekvyr run\n",
 				"sekvyr: %s: the value of key %q has a carriage return (Windows line endings): docker compose reads it correctly, systemd EnvironmentFile reads it as the two characters \\r. Remove it in the panel or use sekvyr run\n"), app, v.Name)
 		}
 	}
+	if len(foreign) > 0 {
+		fmt.Fprintf(os.Stderr, tr("sekvyr: %s: docker compose прочтет все ключи, а EnvironmentFile systemd пропустит %s: ему подходят только латиница, цифры и _, и не с цифры\n",
+			"sekvyr: %s: docker compose reads every key, but systemd EnvironmentFile skips %s: it takes only Latin letters, digits and _, not starting with a digit\n"), app, strings.Join(foreign, ", "))
+	}
+}
+
+// systemdName - имя, которое EnvironmentFile не выбросит.
+func systemdName(name string) bool {
+	for i, r := range name {
+		letter := r == '_' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z'
+		if !letter && (i == 0 || r < '0' || r > '9') {
+			return false
+		}
+	}
+	return name != ""
+}
+
+// noncharacter - символы, с которыми systemd не считает файл текстом.
+func noncharacter(r rune) bool {
+	return r >= 0xFDD0 && r <= 0xFDEF || r&0xFFFE == 0xFFFE
 }
 
 // quote повторяет правила панели (secrets_store._quote в бэкенде): файл
@@ -1060,24 +1096,16 @@ func writeFile(path, text string, mode os.FileMode) error {
 	return writeFileAtomic(path, text, mode, true)
 }
 
-func syncAgentFile(path, text string, mode os.FileMode) (bool, error) {
-	// The output may have been replaced since the previous sync. Never follow
-	// a link or wait on a pipe when comparing the previous secret file.
-	old, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
-	if err == nil {
-		defer old.Close()
-		info, err := old.Stat()
-		if err == nil && info.Mode().IsRegular() && info.Size() == int64(len(text)) {
-			data, err := io.ReadAll(io.LimitReader(old, int64(len(text))+1))
-			if err == nil && string(data) == text {
-				if info.Mode() == mode {
-					return false, nil
-				}
-				// Correct permissions even when the secret has not changed.
-				return false, writeFile(path, text, mode)
-			}
+// before зовется перед заменой содержимого, если оно изменилось.
+func syncAgentFile(path, text string, mode os.FileMode, before func()) (bool, error) {
+	if current, same := sameContent(path, text); same {
+		if current == mode {
+			return false, nil
 		}
+		// Correct permissions even when the secret has not changed.
+		return false, writeFile(path, text, mode)
 	}
+	before()
 	return true, writeFile(path, text, mode)
 }
 
@@ -1259,8 +1287,8 @@ func withValues(parent []string, values []value) ([]string, error) {
 		}
 		if len(line) >= maxEnvString {
 			return nil, fmt.Errorf(tr(
-				"%s длиннее 128 КиБ и не поместится в переменную окружения: положите его в файл через sekvyr render",
-				"%s is longer than 128 KiB and will not fit into an environment variable: put it into a file with sekvyr render"), v.Name)
+				"%s длиннее 128 КиБ и не поместится в переменную окружения: уберите ключ из окружения и храните его отдельным файлом",
+				"%s is longer than 128 KiB and will not fit into an environment variable: remove the key from the environment and keep it as a separate file"), v.Name)
 		}
 		env = append(env, line)
 	}
@@ -1499,8 +1527,18 @@ func cmdAgent(args []string) error {
 				hookCmd[app.Out] = app.OnChange
 			}
 			hook := (failedHook[app.Out] || exists(marker)) && !time.Now().Before(hookNext[app.Out])
-			changed, writeErr := syncAgentFile(app.Out, text, app.fileMode())
+			// Отметка - до замены файла: убитый сразу после нее агент (OOM,
+			// kill -9) увидел бы свежий файл и о команде уже не вспомнил.
+			pending := exists(marker)
+			changed, writeErr := syncAgentFile(app.Out, text, app.fileMode(), func() {
+				if app.OnChange != "" {
+					_ = os.WriteFile(marker, nil, 0o600)
+				}
+			})
 			written := writeErr == nil
+			if !written && !pending {
+				_ = os.Remove(marker)
+			}
 			if !written {
 				fmt.Fprintf(os.Stderr, tr("sekvyr: %s: файл не записан: %v\n", "sekvyr: %s: the file was not written: %v\n"), app.name(), writeErr)
 			} else if changed {
@@ -1514,10 +1552,9 @@ func cmdAgent(args []string) error {
 			}
 			hook = hook && app.OnChange != "" && written
 			if hook {
-				// Отметка - до запуска: агента могут убить посреди команды
-				// (OOM, kill -9), и тогда о несделанной команде помнит только
-				// она. Она же остается, если команда не прошла: перезапуск
-				// агента не должен терять повтор, раз файл уже свежий.
+				// Агента могут убить и посреди команды, и тогда о ней помнит
+				// только отметка. Она же остается, если команда не прошла:
+				// перезапуск агента не должен терять повтор, раз файл свежий.
 				_ = os.WriteFile(marker, nil, 0o600)
 			}
 			unlock()
@@ -1837,6 +1874,23 @@ func markWritten(cfg *Config, out string) {
 	if mark := writtenMark(cfg, out); !exists(mark) {
 		_ = os.WriteFile(mark, nil, 0o600)
 	}
+}
+
+// sameContent - права обычного файла и то, лежит ли в нем ровно text.
+// The output may have been replaced since the previous sync. Never follow a link
+// or wait on a pipe when comparing the previous secret file.
+func sameContent(path, text string) (os.FileMode, bool) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return 0, false
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() != int64(len(text)) {
+		return 0, false
+	}
+	data, err := io.ReadAll(io.LimitReader(f, int64(len(text))+1))
+	return info.Mode(), err == nil && string(data) == text
 }
 
 func exists(path string) bool {

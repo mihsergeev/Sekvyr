@@ -339,6 +339,10 @@ grep -q '^RuntimeDirectoryPreserve=restart$' "$UNITS/sekvyr-agent.service" || fa
 two_instances
 rooted "interval without a unit" 2 --url https://panel.example --interval 60
 [ ! -s "$LOG" ] || fail "interval without a unit: something was run"
+# Относительный путь службе не подходит: она работает из /.
+two_instances
+rooted "relative --out" 2 --url https://panel.example --out shop.env
+[ ! -s "$LOG" ] || fail "relative --out: something was run"
 two_instances
 rooted "valid interval" 0 --url https://panel.example --interval 1m30s
 grep -q -- '--interval 1m30s' "$UNITS/sekvyr-agent.service" || fail "valid interval: not in the unit"

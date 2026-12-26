@@ -73,14 +73,14 @@ func TestSyncAgentFileRepairsPermissionsWithoutChange(t *testing.T) {
 	if err := writeFile(path, values, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if changed, err := syncAgentFile(path, values, 0o400); err != nil || changed {
+	if changed, err := syncAgentFile(path, values, 0o400, func() {}); err != nil || changed {
 		t.Fatalf("permission repair should not trigger the hook: %v, %v", changed, err)
 	}
 	info, err := os.Stat(path)
 	if err != nil || info.Mode().Perm() != 0o400 {
 		t.Fatalf("unsafe file permissions after sync: %v, %v", info, err)
 	}
-	if changed, err := syncAgentFile(path, values, 0o400); err != nil || changed {
+	if changed, err := syncAgentFile(path, values, 0o400, func() {}); err != nil || changed {
 		t.Fatalf("unchanged output should not trigger the hook: %v, %v", changed, err)
 	}
 }
@@ -100,7 +100,7 @@ func TestSyncAgentFileReplacesLinksAndPipes(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, path := range []string{link, pipe} {
-		if changed, err := syncAgentFile(path, values, 0o400); err != nil || !changed {
+		if changed, err := syncAgentFile(path, values, 0o400, func() {}); err != nil || !changed {
 			t.Fatalf("expected to replace %s: %v, %v", path, changed, err)
 		}
 		info, err := os.Lstat(path)

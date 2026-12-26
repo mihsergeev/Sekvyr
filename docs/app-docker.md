@@ -282,11 +282,14 @@ agent restart.
   that reads the file itself under another user cannot; give it the values
   through compose or systemd instead.
 - **The file is in the docker compose format, not a shell script.** compose and
-  systemd `EnvironmentFile` read it exactly, with one exception: systemd reads a
-  carriage return (Windows line endings, common in certificates) as the two
-  characters `\r`. The agent warns about such a key when it writes the file.
-  Remove the carriage return in the panel or start the process with
-  `sekvyr run`. Do not `source` the file in a shell:
+  systemd `EnvironmentFile` read it exactly. systemd has three exceptions: it
+  reads a carriage return (Windows line endings, common in certificates) as the
+  two characters `\r`, skips a key whose name has a dot, a hyphen, a non-Latin
+  letter or a leading digit, and refuses the whole file because of a Unicode
+  noncharacter (U+FFFF). The agent warns about such keys when it writes the
+  file. Fix them in the panel or start the process with `sekvyr run`. A value
+  longer than 128 KiB does not fit into an environment variable at all: an
+  application given it does not start, and the agent warns about that too. Do not `source` the file in a shell:
   a value holding both an apostrophe and a backtick cannot be written so that
   compose and the shell read it the same way, and the shell would run what is
   between the backticks. To start a process with the values without compose,

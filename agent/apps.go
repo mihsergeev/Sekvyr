@@ -270,6 +270,13 @@ func cmdAdd(args []string) error {
 		}
 	}
 
+	if *out != "" {
+		// Служба работает из /, и путь относительно этого каталога для нее чужой.
+		if *out, err = filepath.Abs(*out); err != nil {
+			return err
+		}
+	}
+
 	unlock, err := lockConfig(*config)
 	if err != nil {
 		return err
@@ -506,17 +513,27 @@ func cmdRemove(args []string) error {
 	gone := cfg.forApp(*removed)
 	mark := writtenMark(gone, out)
 	left := false
+	mine := exists(mark)
+	if !mine {
+		// Агент до 1.0.10 отметок не ставил. Его файл узнается по копии: в нем
+		// ровно те же значения.
+		if res, _, err := loadCache(gone); err == nil {
+			text, _ := renderEnv(res.Values)
+			_, same := sameContent(out, text)
+			mine = same && text != ""
+		}
+	}
 	switch {
 	case *keep || shared:
 		// Файл, который пишет и другое приложение (конфиг со старых версий),
 		// остается ему.
-	case inRunDir(out) || exists(mark):
+	case inRunDir(out) || mine:
 		// Файл со значениями больше некому обновлять, а приложение, читающее
 		// протухший файл, - худший из исходов.
 		_ = os.Remove(out)
 		_ = os.Remove(mark)
 	default:
-		// Агент этого файла не писал: он может быть чьим угодно.
+		// Отметки о записи нет: файл может быть чьим угодно.
 		left = exists(out)
 	}
 	// Копия значений и отметка о несделанной команде уходят вместе с
@@ -526,8 +543,8 @@ func cmdRemove(args []string) error {
 	fmt.Printf(tr("sekvyr: %s убрано\n", "sekvyr: %s removed\n"), removed.name())
 	if left {
 		fmt.Printf(tr(
-			"sekvyr: файл %s оставлен на месте, агент его не писал: если в нем значения, удалите его сами\n",
-			"sekvyr: the file %s was left in place, the agent did not write it: if it holds values, delete it yourself\n"), out)
+			"sekvyr: файл %s оставлен на месте, отметки о том, что его писал агент, нет: если в нем значения, удалите его сами\n",
+			"sekvyr: the file %s was left in place, there is no record that the agent wrote it: if it holds values, delete it yourself\n"), out)
 	}
 	if cfg.BoundOut != "" && outputLocation(cfg.BoundOut) == location {
 		fmt.Printf(tr(
