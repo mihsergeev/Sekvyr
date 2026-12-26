@@ -92,6 +92,13 @@ check_networks() {
 }
 check_networks || exit 1
 
+# Каталог другого владельца git не читает, и дальше это выглядело бы как
+# "изменены файлы" с советом git stash.
+if ! GIT_ERROR="$(git rev-parse HEAD 2>&1 >/dev/null)"; then
+    msg "✗ git не читает каталог панели:" "✗ git cannot read the panel directory:" >&2
+    printf '%s\n' "$GIT_ERROR" >&2
+    exit 1
+fi
 WAS="$(git rev-parse --short HEAD 2>/dev/null || echo '?')"
 
 # Сборка из исходников после "update.sh vX.Y.Z" стоит на теге, а не на ветке, и
@@ -315,26 +322,25 @@ BACKUP_FILE="$(head -n 1 "$BACKUP_RESULT" 2>/dev/null || true)"
 # сегодняшний может быть уже после них. Удачное обновление запись убирает, а
 # если панель с тех пор починили руками и она отвечает, запись не в счет:
 # откат к давнему бэкапу стер бы все, что сделано после него.
+# Мимо прокси: compose передает в контейнеры прокси из ~/.docker/config.json, и
+# запрос к localhost уходил бы туда.
 panel_answers() {
     $DC exec -T backend python -c \
-        "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health', timeout=3)" \
+        "import urllib.request as r; r.build_opener(r.ProxyHandler({})).open('http://localhost:8000/api/health', timeout=3)" \
         </dev/null >/dev/null 2>&1
 }
-# Версия, которая отвечает сейчас.
-panel_version() {
-    $DC exec -T backend python -c \
-        "import json, urllib.request; print(json.load(urllib.request.urlopen('http://localhost:8000/api/health', timeout=3)).get('version', ''))" \
-        </dev/null 2>/dev/null
-}
-# Запуск, оборванный до подъема новой версии, оставляет отвечать прежнюю: это
-# не починка руками, и запись нужна.
+container() { $DC ps -q backend 2>/dev/null </dev/null || true; }
+# Запуск, оборванный до подъема новой версии, оставляет отвечать прежний
+# контейнер: это не починка руками, и запись нужна.
 interrupted() {
-    [ -n "$(undo_field version)" ] && [ "$(panel_version)" != "$(undo_field version)" ]
+    [ -n "$(undo_field container)" ] && [ "$(container)" = "$(undo_field container)" ]
 }
 UNDO="$APP/.update-undo"
 undo_field() { sed -n "s/^$1=//p" "$UNDO" 2>/dev/null | head -n 1; }
 FROM="$WAS"
 FROM_TAG="$OLD_TAG"
+CONTAINER="$(container)"
+LATER_BACKUP=""
 RETRY=0
 HERE="$(git rev-parse HEAD)"
 if [ -f "$UNDO" ] && [ ! -L "$UNDO" ] && { [ "$(undo_field to)" = "$HERE" ] || [ "$(undo_field next)" = "$HERE" ]; } \
@@ -342,15 +348,21 @@ if [ -f "$UNDO" ] && [ ! -L "$UNDO" ] && { [ "$(undo_field to)" = "$HERE" ] || [
     RETRY=1
     FROM="$(undo_field from)"
     FROM_TAG="$(undo_field tag)"
-    BACKUP_FILE="$(undo_field backup)"
+    CONTAINER="$(undo_field container)"
+    # Прежняя версия еще отвечает - миграций не было, и сегодняшний бэкап
+    # полнее. Иначе нужен снятый до них, но панель могла с тех пор поработать.
+    if ! panel_answers; then
+        LATER_BACKUP="$BACKUP_FILE"
+        BACKUP_FILE="$(undo_field backup)"
+    fi
 fi
 # keep_undo КОММИТ [КУДА]. Первый раз - до смены кода: после обрыва между сменой
 # кода и подъемом повтор иначе назвал бы прежней уже новую версию. Второй коммит
 # в записи - тот, куда идем: если код вернулся назад, запись к нему не относится.
 keep_undo() {
     rm -f "$UNDO"
-    (umask 077 && printf 'from=%s\ntag=%s\nbackup=%s\nto=%s\nnext=%s\nversion=%s\n' \
-        "$FROM" "$FROM_TAG" "$BACKUP_FILE" "$1" "${2:-}" "$NEW_TAG" > "$UNDO") || true
+    (umask 077 && printf 'from=%s\ntag=%s\nbackup=%s\nto=%s\nnext=%s\ncontainer=%s\n' \
+        "$FROM" "$FROM_TAG" "$BACKUP_FILE" "$1" "${2:-}" "$CONTAINER" > "$UNDO") || true
 }
 
 # Миграции могли уже пройти: прежний код на новой схеме не поднимется, и
@@ -372,6 +384,9 @@ undo_hint() {
     if [ -n "$BACKUP_FILE" ]; then
         msg "  Вернуть прежнее состояние целиком: $UNDO_RU, затем ops/restore.sh $BACKUP_FILE (бэкап, снятый перед обновлением)." \
             "  To return to the previous state entirely: $UNDO_EN, then ops/restore.sh $BACKUP_FILE (the backup taken before the update)." >&2
+        [ -z "$LATER_BACKUP" ] ||
+            msg "  Этот бэкап снят перед первой попыткой. Если панель после нее работала, сделанное с тех пор есть только в $LATER_BACKUP, а он подходит к новой версии, не к прежней." \
+                "  That backup was taken before the first attempt. If the panel worked after it, what was done since is only in $LATER_BACKUP, and that one fits the new version, not the previous one." >&2
     else
         msg "  Вернуть прежнее состояние целиком: $UNDO_RU, затем ops/restore.sh с бэкапом, снятым перед обновлением (самый свежий в каталоге бэкапов)." \
             "  To return to the previous state entirely: $UNDO_EN, then ops/restore.sh with the backup taken before the update (the newest one in the backup directory)." >&2
@@ -506,7 +521,7 @@ while [ $i -lt 90 ]; do
     if panel_answers; then
         echo ""
         $DC exec -T backend python -c \
-            "import urllib.request; print(urllib.request.urlopen('http://localhost:8000/api/health').read().decode())" \
+            "import urllib.request as r; print(r.build_opener(r.ProxyHandler({})).open('http://localhost:8000/api/health', timeout=3).read().decode())" \
             </dev/null
         rm -f "$UNDO"
         if [ "$SAME" = "1" ]; then

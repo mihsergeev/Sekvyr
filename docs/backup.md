@@ -127,6 +127,19 @@ safety dump is sealed with the backup password, like the nightly ones, and the
 last five are kept. It goes back with the same command:
 `sudo ops/restore.sh backups/before-restore-<time>.sql.sealed`.
 
+**When the database itself is damaged** the safety dump fails and the restore is
+cancelled. Set the damaged files aside, let the panel start with an empty
+database, wait until it answers and restore into it:
+
+```sh
+sudo docker compose down
+sudo mv data/postgres data/postgres.bad
+sudo docker compose up -d
+sudo ops/restore.sh backups/sekvyr-20260908-031700-server-1-3fa9c1.sql.sealed
+```
+
+Delete `data/postgres.bad` only after checking the restored panel.
+
 **On a new server** install the panel first (quickstart is fine), copy the backup
 file there and run the same command. The new installation already has its own
 password in `secret/backup.pass`, and it does not fit a backup of the old one:

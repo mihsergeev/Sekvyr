@@ -4,7 +4,8 @@ WORKDIR /build
 COPY package.json package-lock.json ./
 RUN npm ci
 COPY . .
-RUN npm run build
+# COPY keeps the modes: from a checkout made under umask 077 nginx could not read them.
+RUN npm run build && chmod -R a+rX dist
 # What went into the bundle, as package.json files: an image scanner cannot see
 # npm packages in a bundle, and the SBOM of the release had none.
 RUN node -e 'const fs = require("fs"); \
@@ -23,7 +24,7 @@ USER root
 RUN apk upgrade --no-cache
 USER 101
 
-COPY nginx.conf /etc/nginx/conf.d/default.conf
+COPY --chmod=0644 nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /build/dist /usr/share/nginx/html
 COPY --from=build /packages /usr/share/sekvyr-frontend
 EXPOSE 8080

@@ -548,7 +548,9 @@ services:
       CADDY_INGRESS_NETWORKS: caddy,$EDGE
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
-      - ./data:/data
+      - ./data:/data:z
+    # SELinux keeps containers away from the Docker socket
+    security_opt: ["label=disable"]
     networks: [caddy, $EDGE]
 networks:
   caddy:
@@ -692,7 +694,7 @@ ready=0
 i=0
 while [ $i -lt 90 ]; do
     if docker compose $FILES exec -T backend \
-        python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health', timeout=3)" \
+        python -c "import urllib.request as r; r.build_opener(r.ProxyHandler({})).open('http://localhost:8000/api/health', timeout=3)" \
         </dev/null >/dev/null 2>&1; then
         ready=1
         break
@@ -705,11 +707,13 @@ done
 RUNNING=""
 if [ "$ready" = "1" ]; then
     RUNNING=$(docker compose $FILES exec -T backend python -c \
-        "import json, urllib.request; print(json.load(urllib.request.urlopen('http://localhost:8000/api/health', timeout=3)).get('version', ''))" \
+        "import json, urllib.request as r; print(json.load(r.build_opener(r.ProxyHandler({})).open('http://localhost:8000/api/health', timeout=3)).get('version', ''))" \
         </dev/null 2>/dev/null || true)
 fi
 WRONG=0
 if [ "$BUILD" = "0" ] && [ -n "$RUNNING" ] && [ "$RUNNING" != "${TAG#v}" ]; then WRONG=1; fi
+# The panel works: the way back that a failed update.sh wrote down is out of date.
+if [ "$ready" = "1" ] && [ "$WRONG" = "0" ]; then rm -f "$DIR/.update-undo"; fi
 
 # -- 10. Maintenance ---------------------------------------------------------
 # Backups and the watchdog are installed right away, not "later": later never

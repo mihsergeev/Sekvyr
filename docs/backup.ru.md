@@ -125,6 +125,19 @@ sudo ops/restore.sh backups/sekvyr-20260908-031700-server-1-3fa9c1.sql.sealed
 последних. Возвращается он той же командой:
 `sudo ops/restore.sh backups/before-restore-<время>.sql.sealed`.
 
+**Если повреждена сама база**, страховочный дамп не снимется, и восстановление
+отменится. Отложите поврежденные файлы, дайте панели подняться с пустой базой,
+дождитесь ответа и восстановите в нее:
+
+```sh
+sudo docker compose down
+sudo mv data/postgres data/postgres.bad
+sudo docker compose up -d
+sudo ops/restore.sh backups/sekvyr-20260908-031700-server-1-3fa9c1.sql.sealed
+```
+
+Удаляйте `data/postgres.bad` только после проверки восстановленной панели.
+
 **На новом сервере** сначала поставьте панель (подойдет quickstart),
 скопируйте туда файл бэкапа и выполните ту же команду. У новой установки в
 `secret/backup.pass` уже лежит свой пароль, и к бэкапу старой он не подходит:

@@ -244,6 +244,26 @@ esac
                     else:
                         self.assertNotIn("compose stop backend", calls)
 
+    def test_restore_over_a_damaged_database_names_the_way_around(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "compose.yml").touch()
+            (root / ".env").write_text("SEKVYR_DB_NAME=panel_db\n")
+            (root / "fixture.sql").write_text("-- fixture\n-- PostgreSQL database dump complete\n")
+            docker = root / "docker"
+            docker.write_text('''#!/bin/sh
+echo "$*" >> calls
+case "$*" in 'compose exec -T db pg_dump '*) echo 'invalid page in block 0' >&2; exit 1;; esac
+''')
+            docker.chmod(0o755)
+            result = subprocess.run(["sh", str(RESTORE), str(root / "fixture.sql")], cwd=root, input="panel_db\n", text=True,
+                                    capture_output=True, timeout=20,
+                                    env={**os.environ, "SEKVYR_APP": str(root), "SEKVYR_LANG": "en",
+                                         "PATH": f"{root}:{os.environ['PATH']}"})
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn("mv data/postgres data/postgres.bad", result.stderr)
+            self.assertNotIn("compose stop backend", (root / "calls").read_text())
+
     def test_failed_generator_leaves_no_password_or_completed_backup(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

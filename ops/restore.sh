@@ -234,6 +234,8 @@ set -e
 if [ "$SAFETY_RC" != "0" ] || [ "$(cat "$WORK/pg_dump.rc" 2>/dev/null)" != "0" ]; then
     rm -f "$SAFETY.part"
     msg "не удалось снять страховочный дамп — восстановление отменено" "could not take the safety dump, the restore is cancelled" >&2
+    msg "  Если повреждена сама база: $DC down, mv data/postgres data/postgres.bad, $DC up -d - панель поднимется с пустой базой, и восстановление запустится. Прежние файлы останутся в data/postgres.bad." \
+        "  If the database itself is damaged: $DC down, mv data/postgres data/postgres.bad, $DC up -d. The panel starts with an empty database and the restore works; the previous files stay in data/postgres.bad." >&2
     exit 1
 fi
 mv "$SAFETY.part" "$SAFETY"
@@ -281,7 +283,7 @@ BACKEND_STOPPED=0
 i=0
 while [ $i -lt 60 ]; do
     if $DC exec -T backend python -c \
-        "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health', timeout=3)" \
+        "import urllib.request as r; r.build_opener(r.ProxyHandler({})).open('http://localhost:8000/api/health', timeout=3)" \
         </dev/null >/dev/null 2>&1; then
         break
     fi

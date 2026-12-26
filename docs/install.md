@@ -153,7 +153,9 @@ services:
       CADDY_INGRESS_NETWORKS: caddy,sekvyr-edge
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
-      - ./data:/data
+      - ./data:/data:z
+    # SELinux keeps containers away from the Docker socket
+    security_opt: ["label=disable"]
     networks: [caddy, sekvyr-edge]
 networks:
   caddy:

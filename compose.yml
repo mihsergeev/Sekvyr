@@ -8,6 +8,9 @@ x-logging: &logging
     max-size: "10m"
     max-file: "5"
 
+# :z на томах - метка SELinux: без нее Docker с включенной поддержкой SELinux
+# (так собран пакет Fedora) не пускает контейнеры к их же данным. Не :Z:
+# ./data/postgres лежит внутри ./data, и частная метка закрыла бы базу.
 services:
   db:
     image: postgres:18-alpine
@@ -22,7 +25,7 @@ services:
     volumes:
       # PG18+ хранит данные в подкаталоге с мажорной версией (.../18/docker) -
       # монтируем корень кластера, а не сам каталог данных.
-      - ./data/postgres:/var/lib/postgresql
+      - ./data/postgres:/var/lib/postgresql:z
     networks:
       - db
     healthcheck:
@@ -57,9 +60,10 @@ services:
     tmpfs:
       - /tmp
     # Тот же запрос, что делают quickstart и update.sh. Запертый сейф - тоже
-    # 200: перезапуск его не отпирает.
+    # 200: перезапуск его не отпирает. Мимо прокси: compose передает сюда прокси
+    # из ~/.docker/config.json, и запрос к себе уходил бы туда.
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]
+      test: ["CMD", "python", "-c", "import urllib.request as r; r.build_opener(r.ProxyHandler({})).open('http://127.0.0.1:8000/api/health', timeout=3)"]
       interval: 10s
       timeout: 5s
       retries: 6
@@ -104,11 +108,11 @@ services:
       # 1 = перед бэкендом только nginx фронтенда; 2 = еще и внешний прокси
       SEKVYR_TRUSTED_PROXY_HOPS: ${SEKVYR_TRUSTED_PROXY_HOPS:-1}
     volumes:
-      - ./data:/data
+      - ./data:/data:z
       # Отдельный каталог для корневого ключа - намеренно не внутри ./data:
       # бэкап базы не должен увозить ключ вместе с шифротекстом. Пустует, пока
       # автоматическое отпирание не включено.
-      - ./secret:/secret
+      - ./secret:/secret:z
     depends_on:
       db:
         condition: service_healthy
@@ -131,7 +135,7 @@ services:
     tmpfs:
       - /tmp
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"]
+      test: ["CMD", "wget", "-q", "-Y", "off", "-O", "/dev/null", "http://127.0.0.1:8080/"]
       interval: 10s
       timeout: 5s
       retries: 6

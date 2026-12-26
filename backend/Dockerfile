@@ -70,9 +70,9 @@ ENV PYTHONPATH=/srv
 
 # Бинари агента и скрипт установки: их раздает машинный контур.
 COPY --from=agent /out/ /srv/agent/
-COPY agent/install.sh /srv/agent/install.sh
+COPY --chmod=0644 agent/install.sh /srv/agent/install.sh
 # Подписанное описание версии: по нему нода решает, ставить ли обновление.
-COPY agent/manifest.json /srv/agent/manifest.json
+COPY --chmod=0644 agent/manifest.json /srv/agent/manifest.json
 
 COPY backend/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh

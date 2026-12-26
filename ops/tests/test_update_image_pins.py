@@ -40,6 +40,7 @@ case "$*" in
     'compose config backend frontend') cat compose-rendered.yml; exit "$CONFIG_STATUS";;
     'compose pull backend frontend') touch pull-was-called; exit "$PULL_STATUS";;
     'compose up -d --pull missing') echo up >> ups; test "$SEKVYR_IMAGE_TAG" = 1.2.0;;
+    'compose ps -q backend') echo running;;
     'compose ps -a --status created -q') [ -z "$CREATED" ] || [ "$(wc -l < ups)" -gt 1 ] || echo 0123abcd;;
     'compose exec -T backend python -c '*) exit 0;;
     *) exit 99;;
@@ -97,6 +98,24 @@ esac
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual(self.ups, ups)
 
+    @unittest.skipUnless(shutil.which("git"), "Git required")
+    def test_unreadable_repository_is_named_as_it_is(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "ops").mkdir()
+            shutil.copyfile(UPDATE.with_name("check_compose_networks.py"), root / "ops/check_compose_networks.py")
+            (root / "compose.yml").touch()
+            (root / "docker").write_text("#!/bin/sh\necho '{\"services\":{}}'\n")
+            (root / "git").write_text("#!/bin/sh\necho 'fatal: detected dubious ownership' >&2\nexit 128\n")
+            for name in ("docker", "git"):
+                (root / name).chmod(0o755)
+            result = subprocess.run(["sh", str(UPDATE)], cwd=root, text=True, capture_output=True, timeout=10,
+                                    env={**os.environ, "PATH": f"{root}:{os.environ['PATH']}",
+                                         "SEKVYR_APP": str(root), "SEKVYR_LANG": "en"})
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("detected dubious ownership", result.stderr)
+            self.assertNotIn("git stash", result.stderr)
+
     def test_missing_offsite_copy_warns_and_a_missing_backup_stops(self):
         result, _ = self.run_update("backend:1.2.0", "frontend:1.2.0", pull_status=0, backup_status=74)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -152,7 +171,7 @@ case "$*" in
     'compose config --format json') printf '%s\n' '{"services":{}}';;
     'compose config backend frontend') printf 'services:\n  backend:\n    image: b:%s\n  frontend:\n    image: f:%s\n' "$SEKVYR_IMAGE_TAG" "$SEKVYR_IMAGE_TAG";;
     'compose pull backend frontend') exit 0;;
-    *"get('version'"*) echo 1.1.0;;
+    'compose ps -q backend') [ -z "$ANSWERS" ] || echo "$ANSWERS";;
     'compose exec -T backend python -c '*) [ -n "$ANSWERS" ] || exit "$UP_STATUS";;
     'compose up -d --pull missing') echo 'port is already allocated' >&2; exit "$UP_STATUS";;
     'compose ps -a --status created -q') ;;
@@ -180,8 +199,18 @@ esac
                     self.assertIn("the new version did not start", result.stderr)
                     self.assertIn(f"git checkout --detach {before}, SEKVYR_IMAGE_TAG=1.1.0 in .env, "
                                   "docker compose up -d, docker compose stop backend, then", result.stderr)
-                    # The backup from before the migrations, not a later one.
-                    self.assertIn("ops/restore.sh /backups/fixture-1.sealed", result.stderr)
+                    if cut:
+                        # No migration has run while the old container answers: the newest backup.
+                        self.assertIn(f"ops/restore.sh /backups/fixture-{attempt + 1}.sealed", result.stderr)
+                        self.assertNotIn("before the first attempt", result.stderr)
+                    else:
+                        # The backup from before the migrations, and where the later data is.
+                        self.assertIn("ops/restore.sh /backups/fixture-1.sealed", result.stderr)
+                        self.assertEqual("is only in /backups/fixture-2.sealed" in result.stderr, attempt == 2)
+            if not cut:
+                # Repaired by hand: another container answers, and the old record is out of date.
+                result = update(1, answers="2")
+                self.assertNotIn("fixture-1.sealed", result.stderr)
             result = update(0)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertFalse((root / ".update-undo").exists())
