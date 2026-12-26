@@ -91,6 +91,7 @@ func TestUnfinishedAdmissionBodiesDoNotBlockAdmission(t *testing.T) {
 
 func TestReadinessProbesShareOneCheckAndLeaveWorkSlots(t *testing.T) {
 	server, checks := fencerServer(t, 100*time.Millisecond)
+	started := time.Now()
 	stop := make(chan struct{})
 	var clients sync.WaitGroup
 	for range 4 * workSlots {
@@ -114,8 +115,9 @@ func TestReadinessProbesShareOneCheckAndLeaveWorkSlots(t *testing.T) {
 	admissionPasses(t, server, 40)
 	close(stop)
 	clients.Wait()
-	if checks.Load() > 5 {
-		t.Fatal("every probe read the journal", checks.Load())
+	// One check per readyMaxAge, however long a busy machine took.
+	if limit := int64(time.Since(started)/readyMaxAge) + 2; int64(checks.Load()) > limit {
+		t.Fatal("every probe read the journal", checks.Load(), "limit", limit)
 	}
 }
 
