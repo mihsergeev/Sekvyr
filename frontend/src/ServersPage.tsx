@@ -403,10 +403,13 @@ export function ServersPage({
       submit: t('Удалить'),
       danger: true,
       fields: [{ name: 'confirm', label: t('Введите имя кластера'), placeholder: cluster.name }],
+      // Отказ (опечатка в имени) остается в окне: на странице он был выше экрана.
+      send: async (a) => {
+        await deleteCluster(cluster.id, a.confirm.trim())
+      },
     })
     if (!answer) return
     try {
-      await deleteCluster(cluster.id, answer.confirm.trim())
       await reload()
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))

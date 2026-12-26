@@ -104,6 +104,17 @@ export function ModalBackdrop({
     }
   }, [back])
 
+  // Одно окно сменилось другим в той же подложке: поле с фокусом исчезло, и
+  // программа чтения с экрана нового окна не заметила бы. Фокус - на само окно,
+  // не на кнопку: второй Enter закрыл бы одноразовый секрет.
+  useEffect(() => {
+    const me = root.current
+    if (!me || stack.at(-1) !== me) return
+    const at = document.activeElement
+    if (at && at !== document.body) return
+    me.querySelector<HTMLElement>('[aria-modal]')?.focus({ preventScroll: true })
+  })
+
   return (
     <div
       ref={root}

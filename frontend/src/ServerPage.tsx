@@ -379,14 +379,11 @@ export function ServerPage({
       submit: t('Удалить'),
       danger: true,
       fields: [{ name: 'confirm', label: t('Введите имя сервера'), placeholder: machine.name }],
+      send: async (a) => {
+        await deleteMachine(machine.id, a.confirm.trim())
+      },
     })
-    if (!answer || !current()) return
-    try {
-      await deleteMachine(machine.id, answer.confirm.trim())
-      if (current()) onBack()
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
-    }
+    if (answer && current()) onBack()
   }
 
   async function revoke(policy: PolicyRow) {

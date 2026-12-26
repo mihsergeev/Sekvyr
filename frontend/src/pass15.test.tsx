@@ -11,6 +11,7 @@ import * as e2e from './e2e'
 import { EnvironmentPage } from './EnvironmentPage'
 import { I18nProvider } from './i18n'
 import { ProjectSettingsModal } from './ProjectSettingsModal'
+import { ServersPage } from './ServersPage'
 import { VaultPage } from './VaultPage'
 
 const OWNER = { username: 'alice', role: 'owner', level: 40, role_title: 'Владелец', totp_enabled: false } as api.Me
@@ -173,4 +174,39 @@ it('доля, введенная другим держателем, видна �
 it('обрыв при сборке архива отвечает по-русски', async () => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, status: 200, blob: () => Promise.reject(new TypeError('Failed to fetch')) }))
   await expect(api.buildEmergencyArchive({ password: 'p', login_password: 'q' })).rejects.toThrow('Нет связи с панелью')
+})
+
+describe('окна страницы серверов', () => {
+  async function servers(clusters: api.Cluster[] = []) {
+    vi.spyOn(api, 'listMachines').mockResolvedValue([])
+    vi.spyOn(api, 'listClusters').mockResolvedValue(clusters)
+    wrap(<ServersPage onOpen={() => {}} />)
+  }
+
+  it('опечатка в имени кластера остается в окне', async () => {
+    await servers([{ id: 4, name: 'kube-1', issuer: 'https://k.example.invalid', audience: 'sekvyr' } as api.Cluster])
+    const refuse = vi.spyOn(api, 'deleteCluster').mockRejectedValue(new Error('Для удаления подтвердите имя кластера: kube-1'))
+    const cell = await screen.findByText('kube-1')
+    click('Удалить', cell.closest('tr')!)
+    const window = await screen.findByRole('dialog')
+    fireEvent.change(within(window).getByRole('textbox'), { target: { value: 'kube-2' } })
+    click('Удалить', window)
+    await within(window).findByText(/подтвердите имя кластера/)
+    expect(refuse).toHaveBeenCalledWith(4, 'kube-2')
+    expect(within(window).getByRole<HTMLInputElement>('textbox').value).toBe('kube-2')
+  })
+
+  it('окно с секретом, сменившее другое, получает фокус, но не на кнопку', async () => {
+    await servers()
+    vi.spyOn(api, 'createMachine').mockResolvedValue({ client_id: 'id-1', client_secret: 'fixture' } as never)
+    fireEvent.click(await screen.findByRole('button', { name: 'Меню' }))
+    click('Машина без агента')
+    const window = await screen.findByRole('dialog')
+    const name = within(window).getAllByRole('textbox')[0]
+    name.focus()
+    fireEvent.change(name, { target: { value: 'ci' } })
+    click('Завести', window)
+    const secret = await screen.findByRole('alertdialog')
+    await waitFor(() => expect(document.activeElement).toBe(secret))
+  })
 })
