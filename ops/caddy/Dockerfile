@@ -18,11 +18,20 @@ COPY main.go ./
 # drivers of the built-in certificate authority that Caddy does not use.
 RUN CGO_ENABLED=0 GOTOOLCHAIN=local go build -mod=readonly -trimpath \
     -tags nobadger,nomysql,nopgx -ldflags "-s -w" -o /out/caddy .
+# License texts of every module in the binaries, and of Go itself.
+RUN { echo "Go standard library"; cat /usr/local/go/LICENSE; \
+      go list -tags nobadger,nomysql,nopgx -deps -f '{{with .Module}}{{.Path}} {{.Version}} {{.Dir}}{{end}}' ./... | sort -u | \
+      while read -r path version dir; do [ -n "$dir" ] || continue; \
+        find "$dir" -type f \( -iname 'license*' -o -iname 'licence*' -o -iname 'notice*' -o -iname 'copying*' \) \
+          ! -name '*.go' ! -path '*/testdata/*' | sort | while read -r file; do \
+          printf '\n\n===== %s %s: %s\n\n' "$path" "$version" "${file#$dir/}"; cat "$file"; done; done; \
+    } > /out/THIRD-PARTY-LICENSES
 
 FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 # Fixes for the packages of the pinned base (openssl, busybox).
 RUN apk upgrade --no-cache
 COPY --from=build /out/caddy /bin/caddy
+COPY --from=build /out/THIRD-PARTY-LICENSES /usr/share/licenses/sekvyr-caddy/
 RUN caddy version && caddy docker-proxy --help >/dev/null
 
 # Paths, ports and the command are those of the upstream image: it is replaced

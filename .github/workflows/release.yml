@@ -268,7 +268,7 @@ jobs:
           exit-code: "1"
 
       - name: Log in to GHCR after every scan passed
-        if: steps.published.outputs.published == 'false'
+        if: steps.meta.outputs.version == steps.meta.outputs.agent
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
@@ -281,7 +281,6 @@ jobs:
         env:
           OWNER: ${{ steps.meta.outputs.owner }}
           AGENT_VERSION: ${{ steps.meta.outputs.agent }}
-          FINAL: ${{ steps.meta.outputs.final }}
           AGENT_AMD64_ID: ${{ steps.agent_amd64.outputs.imageid }}
           AGENT_ARM64_ID: ${{ steps.agent_arm64.outputs.imageid }}
         run: |
@@ -316,9 +315,7 @@ jobs:
           }
           same_image "$amd64" "$AGENT_AMD64_ID"
           same_image "$arm64" "$AGENT_ARM64_ID"
-          tags=(--tag "$repository:$AGENT_VERSION")
-          if [ "$FINAL" = true ]; then tags+=(--tag "$repository:latest"); fi
-          docker buildx imagetools create "${tags[@]}" "$amd64" "$arm64"
+          docker buildx imagetools create --tag "$repository:$AGENT_VERSION" "$amd64" "$arm64"
           # The index that the version tag now names must hold exactly the two
           # pushed platforms; its digest is what gets attested.
           index=$(docker buildx imagetools inspect "$repository:$AGENT_VERSION" --format '{{json .Manifest}}')
@@ -334,6 +331,27 @@ jobs:
             echo "amd64=${amd64##*@}"
             echo "arm64=${arm64##*@}"
           } >> "$GITHUB_OUTPUT"
+
+      # Separate from the push: a retry of a release that failed in between must
+      # still move the tag, and an older version must not take it back.
+      - name: Point latest at the newest published agent
+        if: steps.meta.outputs.version == steps.meta.outputs.agent && steps.meta.outputs.final == 'true'
+        env:
+          REPOSITORY: ${{ steps.push.outputs.repository || steps.published.outputs.repository }}
+          INDEX: ${{ steps.push.outputs.index || steps.published.outputs.index }}
+          AGENT_VERSION: ${{ steps.meta.outputs.agent }}
+        run: |
+          set -euo pipefail
+          newest=$(skopeo list-tags "docker://$REPOSITORY" | jq -r '.Tags[]' |
+            grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)
+          if [ "$newest" != "$AGENT_VERSION" ]; then
+            echo "latest stays at $newest" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          skopeo copy --all --preserve-digests --retry-times 3 \
+            "docker://$REPOSITORY@$INDEX" "docker://$REPOSITORY:latest"
+          raw=$(skopeo inspect --raw "docker://$REPOSITORY:latest" | sha256sum | cut -d' ' -f1)
+          test "sha256:$raw" = "$INDEX"
 
       # Provenance stays in the repository's attestation store, as for the
       # panel images: gh attestation verify oci://ghcr.io/<owner>/sekvyr-agent:<version>

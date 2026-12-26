@@ -8,11 +8,7 @@ task_dir=$(mktemp -d /tmp/sekvyr-stage4.XXXXXX)
 chmod 0700 "$task_dir"
 printf 'TASK_DIR=%s\n' "$task_dir"
 curl -fsSL --retry 2 https://kind.sigs.k8s.io/dl/v0.33.0/kind-linux-amd64 -o "$task_dir/kind"
-curl -fsSL --retry 2 https://kind.sigs.k8s.io/dl/v0.33.0/kind-linux-amd64.sha256sum -o "$task_dir/kind.sha256sum"
-(
-  cd "$task_dir"
-  sed 's/kind-linux-amd64/kind/' kind.sha256sum | sha256sum -c -
-)
+echo "aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  $task_dir/kind" | sha256sum -c -
 chmod 0755 "$task_dir/kind"
 if [ -n "$(sudo -n docker --host=unix:///var/run/docker.sock ps -a --filter "label=io.x-k8s.kind.cluster=$cluster" --format '{{.ID}}')" ]; then
   if [ "${1:-}" != "--reuse" ]; then

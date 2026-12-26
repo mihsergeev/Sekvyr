@@ -12,6 +12,15 @@ RUN for command in fencer witness journal-gateway checkpoint-recovery; do \
       go build -trimpath -ldflags '-s -w -buildid=' -o /out/sekvyr-$command ./cmd/$command || exit 1; \
     done
 
+# License texts of every module in the binaries, and of Go itself.
+RUN { echo "Go standard library"; cat /usr/local/go/LICENSE; \
+      go list -deps -f '{{with .Module}}{{.Path}} {{.Version}} {{.Dir}}{{end}}' ./... | sort -u | \
+      while read -r path version dir; do [ -n "$dir" ] || continue; \
+        find "$dir" -type f \( -iname 'license*' -o -iname 'licence*' -o -iname 'notice*' -o -iname 'copying*' \) \
+          ! -name '*.go' ! -path '*/testdata/*' | sort | while read -r file; do \
+          printf '\n\n===== %s %s: %s\n\n' "$path" "$version" "${file#$dir/}"; cat "$file"; done; done; \
+    } > /out/THIRD-PARTY-LICENSES
+
 # Offline provisioning is distributed separately; it has no online authority.
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH GOWORK=off \
     go build -trimpath -ldflags '-s -w -buildid=' -o /out-provision/sekvyr-provision ./cmd/provision

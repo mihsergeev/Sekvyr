@@ -223,14 +223,18 @@ def check_machine_readonly() -> None:
     path = "backend/app/api/machine.py"
     if not os.path.exists(path):
         return
-    src = read(path)
-    for method, route in re.findall(r'@router\.(post|put|patch|delete)\("([^"]*)"', src):
-        if route not in MACHINE_WRITE_ALLOWED:
-            fail(
-                "машины",
-                f"изменяющий маршрут {method.upper()} {route} в машинном контуре — "
-                "сервер не должен уметь менять секреты",
-            )
+    # Тот же адрес делят маршруты machine.py и machine_router из e2e2.py. Итог
+    # по собранному приложению сверяет backend/tests/test_machines.py.
+    sources = {path: "router", "backend/app/api/e2e2.py": "machine_router"}
+    for file, router in sources.items():
+        src = read(file)
+        for method, route in re.findall(rf'@{router}\.(post|put|patch|delete|api_route)\(\s*"([^"]*)"', src):
+            if route not in MACHINE_WRITE_ALLOWED:
+                fail(
+                    "машины",
+                    f"изменяющий маршрут {method.upper()} {route} в машинном контуре — "
+                    "сервер не должен уметь менять секреты",
+                )
 
     # Машине выдается только чтение. Список действий живет в одном месте, и если
     # туда однажды допишут `write`, право на запись станет выдаваемым - а
@@ -904,6 +908,11 @@ def check_workflows() -> None:
                 fail("CI", f"{name}: {ref} не закреплен коммитом с версией в комментарии")
         if not re.search(r"^permissions:", src, re.M):
             fail("CI", f"{name}: нет permissions на уровне workflow")
+        if re.search(r"^\s*permissions:\s*[\"']?write-all", src, re.M):
+            fail("CI", f"{name}: permissions: write-all дает заданию права на все")
+        # Код из чужого PR с секретами и правами этого репозитория.
+        if re.search(r"^[^#\n]*\bpull_request_target\b", src, re.M):
+            fail("CI", f"{name}: pull_request_target запускает чужой PR с правами репозитория")
 
 
 # ------------------------------------------------- 16. базовые образы
@@ -918,7 +927,13 @@ def check_base_images() -> None:
     """
     for path in ("backend/Dockerfile", "frontend/Dockerfile", "agent/Dockerfile", "operator/Dockerfile",
                  "ops/postgres/Dockerfile", "ops/caddy/Dockerfile"):
-        for image in re.findall(r"^FROM\s+(?:--platform=\S+\s+)?(\S+)", read(path), re.M):
+        src = read(path)
+        stages = set(re.findall(r"^FROM\s.*\sAS\s+(\S+)", src, re.M | re.I))
+        images = re.findall(r"^FROM\s+(?:--platform=\S+\s+)?(\S+)", src, re.M)
+        images += re.findall(r"^COPY\s.*--from=(\S+)", src, re.M) + re.findall(r"^[^#\n]*--mount=\S*\bfrom=([^,\s]+)", src, re.M)
+        for image in images:
+            if image in stages:
+                continue
             if image != "scratch" and not re.fullmatch(r"[\w./-]+:[\w.-]+@sha256:[0-9a-f]{64}", image):
                 fail("образы", f"{path}: базовый образ не закреплен digest'ом: {image}")
 
@@ -941,7 +956,10 @@ def check_python_hashes() -> None:
             fail("зависимости", f"constraints.txt: версия не закреплена через ==: {name}")
         elif not re.search(r"--hash=sha256:[0-9a-f]{64}", line):
             fail("зависимости", f"constraints.txt: у {name} нет хешей, запустите python ops/pin_hashes.py")
-    if "--require-hashes" not in read(os.path.join("backend", "Dockerfile")):
+    dockerfile = read(os.path.join("backend", "Dockerfile")).replace("\\\n", " ")
+    commands = [line for line in dockerfile.splitlines() if not line.lstrip().startswith("#")]
+    installs = [part for line in commands for part in re.split(r"&&|;", line) if re.search(r"\bpip3? install\b", part)]
+    if not installs or any("--require-hashes" not in part and "--no-index" not in part for part in installs):
         fail("зависимости", "backend/Dockerfile: pip install без --require-hashes, хеши не проверяются")
 
 

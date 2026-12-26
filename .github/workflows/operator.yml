@@ -91,8 +91,7 @@ jobs:
       - name: Install verified Helm
         run: |
           curl -fsSL --retry 2 https://get.helm.sh/helm-v4.3.1-linux-amd64.tar.gz -o /tmp/helm.tar.gz
-          curl -fsSL --retry 2 https://get.helm.sh/helm-v4.3.1-linux-amd64.tar.gz.sha256sum -o /tmp/helm.sha256sum
-          (cd /tmp && sed 's/helm-v4.3.1-linux-amd64.tar.gz/helm.tar.gz/' helm.sha256sum | sha256sum -c -)
+          echo "0403a88ae20913d11b10a2467b50087721fea7581736da6b9d3992f5357fe54b  /tmp/helm.tar.gz" | sha256sum -c -
           tar -xzf /tmp/helm.tar.gz -C /tmp
           sudo install -m 0755 /tmp/linux-amd64/helm /usr/local/bin/helm
           helm version --short

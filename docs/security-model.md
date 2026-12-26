@@ -239,7 +239,8 @@ how that rule is kept. Who can attack the panel and what stops them is in the
 - It is read-only. It has four routes that change anything, and none of them
   touches values: exchanging a secret for a token, the agent report, revoking
   one's own tokens and enrolling a server with a one-time token. The list is
-  fixed in `ops/selfcheck.py`, and a fifth route will not get through CI.
+  fixed in `ops/selfcheck.py` and in a test of the assembled application, and a
+  fifth route will not get through CI.
 - The permanent machine secret is issued by the panel at enrollment, and the
   database keeps only its hash. The secret is exchanged for an access token that
   lives 15 minutes and is bound to the identity, its address allow-list and the
@@ -379,7 +380,9 @@ how that rule is kept. Who can attack the panel and what stops them is in the
   owner password.
 - The API schema (`/api/openapi.json`) is served only in debug mode.
 - The frontend nginx sets the security headers and the CSP. `connect-src 'self'`
-  means that even a tampered script cannot send what it read to another address.
+  stops background requests (fetch, beacons) to another address. It does not
+  stop a page from navigating there: no CSP directive does, so a tampered script
+  is still a threat.
 - The admin UI is closed by an address allow-list at the edge
   (`compose.caddy.yml`). The Docker subnet is not on it: when the caddy network
   has no IPv6, clients coming over IPv6 arrive through Docker's own proxy, and

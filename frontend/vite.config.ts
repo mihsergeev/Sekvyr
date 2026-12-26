@@ -3,6 +3,9 @@ import { defineConfig } from 'vite'
 
 export default defineConfig({
   plugins: [react()],
+  // Лицензии React и прочего, что вошло в сборку, едут вместе с ней: MIT
+  // требует сохранять текст в каждой копии.
+  build: { license: { fileName: 'licenses.json' } },
   server: {
     proxy: {
       '/api': {

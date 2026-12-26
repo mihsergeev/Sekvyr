@@ -164,8 +164,7 @@ jobs:
           cd "$RUNNER_TEMP"
           archive=helm-v4.3.1-linux-amd64.tar.gz
           curl -fsSLO --retry 2 "https://get.helm.sh/$archive"
-          curl -fsSLO --retry 2 "https://get.helm.sh/$archive.sha256sum"
-          sha256sum -c "$archive.sha256sum"
+          echo "0403a88ae20913d11b10a2467b50087721fea7581736da6b9d3992f5357fe54b  $archive" | sha256sum -c -
           tar -xzf "$archive"
           echo "$RUNNER_TEMP/linux-amd64" >> "$GITHUB_PATH"
       - name: Pin the candidate attempt and assemble the release assets

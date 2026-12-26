@@ -91,22 +91,26 @@ async def test_machine_cannot_be_granted_write(
 
 
 async def test_machine_contour_has_no_writing_routes(client: httpx.AsyncClient):
-    """Свойство конструкции, а не настройка: писать в секреты машине некуда."""
-    from app.api import machine as machine_api
+    """Свойство конструкции, а не настройка: писать в секреты машине некуда.
+
+    Маршруты берутся из собранного приложения: по адресу машинного контура
+    отвечают несколько роутеров."""
+    from app.main import app
 
     writing = {
-        (method, route.path)
-        for route in machine_api.router.routes
-        for method in getattr(route, "methods", set())
-        if method in {"POST", "PUT", "PATCH", "DELETE"}
+        (method, path)
+        for path, methods in app.openapi()["paths"].items()
+        if path.startswith("/api/v1/machine")
+        for method in methods
+        if method not in {"get", "head", "options", "parameters"}
     }
-    assert {path for _m, path in writing} == {
-        "/v1/machine/token",
-        "/v1/machine/report",
-        "/v1/machine/revoke",
+    assert writing == {
+        ("post", "/api/v1/machine/token"),
+        ("post", "/api/v1/machine/report"),
+        ("post", "/api/v1/machine/revoke"),
         # Подключение сервера: заводит машинную личность по одноразовому
         # токену - значений не касается.
-        "/v1/machine/enroll",
+        ("post", "/api/v1/machine/enroll"),
     }
 
 

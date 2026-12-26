@@ -1,6 +1,15 @@
 # Third-party notices
 
-Sekvyr includes material from the following projects.
+Sekvyr includes material from the following projects. The licenses of the
+libraries built into it are shipped inside the images:
+
+- frontend: `/usr/share/nginx/html/licenses.json`, also served by the panel as
+  `/licenses.json` (React and the QR code library);
+- backend: the `dist-info` folders of the installed Python packages;
+- operator: `/THIRD-PARTY-LICENSES`;
+- caddy: `/usr/share/licenses/sekvyr-caddy/THIRD-PARTY-LICENSES`;
+- agent: `/usr/share/licenses/go/LICENSE`, the agent uses only the Go standard
+  library.
 
 ## DB-IP IP to Country Lite
 

@@ -90,10 +90,9 @@ def download(url, maximum):
     return raw
 
 
-def install_tool(task, name, url, checksum_url, member=None):
+def install_tool(task, name, url, checksum, member=None):
     raw = download(url, 100 << 20)
-    checksum = download(checksum_url, 4096).decode("ascii").split()[0]
-    if len(checksum) != 64 or any(c not in "0123456789abcdef" for c in checksum) or hashlib.sha256(raw).hexdigest() != checksum:
+    if hashlib.sha256(raw).hexdigest() != checksum:
         raise RuntimeError("Official tool checksum mismatch")
     if member:
         with tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz") as archive:
@@ -135,9 +134,9 @@ def main():
     save(task / "private" / "fixture.json", canonical({"format": "sekvyr-stage7-fixture-v1",
         "production": False, "namespaces": {role: prefix + "-" + role for role in ROLES}}))
     kind = install_tool(task, "kind", "https://kind.sigs.k8s.io/dl/v0.33.0/kind-linux-amd64",
-        "https://kind.sigs.k8s.io/dl/v0.33.0/kind-linux-amd64.sha256sum")
+        "aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d")
     helm = install_tool(task, "helm", "https://get.helm.sh/helm-v4.3.1-linux-amd64.tar.gz",
-        "https://get.helm.sh/helm-v4.3.1-linux-amd64.tar.gz.sha256sum", "linux-amd64/helm")
+        "0403a88ae20913d11b10a2467b50087721fea7581736da6b9d3992f5357fe54b", "linux-amd64/helm")
     if not run([str(kind), "version"]).startswith("kind v0.33.0") or not run([str(helm), "version", "--short"]).startswith("v4.3.1"):
         raise RuntimeError("Private tool version mismatch")
     config = b"""kind: Cluster

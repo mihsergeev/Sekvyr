@@ -5,6 +5,12 @@ COPY package.json package-lock.json ./
 RUN npm ci
 COPY . .
 RUN npm run build
+# What went into the bundle, as package.json files: an image scanner cannot see
+# npm packages in a bundle, and the SBOM of the release had none.
+RUN node -e 'const fs = require("fs"); \
+  for (const { name } of JSON.parse(fs.readFileSync("dist/licenses.json"))) \
+    fs.cpSync(`node_modules/${name}/package.json`, `/packages/node_modules/${name}/package.json`)' && \
+  test -f /packages/node_modules/react/package.json
 
 # Официальный nginx стартует мастер-процесс от root - только чтобы занять 80-й
 # порт, который панели не нужен: наружу её публикует обратный прокси. Этот образ
@@ -19,6 +25,7 @@ USER 101
 
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /build/dist /usr/share/nginx/html
+COPY --from=build /packages /usr/share/sekvyr-frontend
 EXPOSE 8080
 
 # Без своих меток образ панели нес бы метки nginx-unprivileged: реестр и

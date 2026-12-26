@@ -15,6 +15,7 @@ from tempfile import TemporaryDirectory
 import textwrap
 import unittest
 from unittest.mock import patch
+import zipfile
 
 from ops import panel_rc as oci, panel_rc_release as release
 
@@ -29,7 +30,8 @@ def sha256(data):
     return "sha256:" + hashlib.sha256(data).hexdigest()
 
 
-def native_image(root, *, component="backend", layout="1.0.0", platform="amd64", wrong_diff=False, wrong_sbom=False):
+def native_image(root, *, component="backend", layout="1.0.0", platform="amd64", wrong_diff=False, wrong_sbom=False,
+                 version=VERSION, revision=REVISION, damaged=False):
     blobs = {}
 
     def blob(data, media):
@@ -48,8 +50,8 @@ def native_image(root, *, component="backend", layout="1.0.0", platform="amd64",
         "architecture": "amd64",
         "os": "linux",
         "config": {"Labels": {"org.opencontainers.image.title": f"Sekvyr {component}",
-                              "org.opencontainers.image.version": VERSION,
-                              "org.opencontainers.image.revision": REVISION}},
+                              "org.opencontainers.image.version": version,
+                              "org.opencontainers.image.revision": revision}},
         "rootfs": {"type": "layers", "diff_ids": [sha256(b"other") if wrong_diff else diff_id]},
     }, oci.CONFIG)
     image = blob({
@@ -57,6 +59,8 @@ def native_image(root, *, component="backend", layout="1.0.0", platform="amd64",
         "layers": [blob(gzip.compress(raw_layer), oci.LAYER + "+gzip")],
     }, oci.MANIFEST)
     image["platform"] = {"os": "linux", "architecture": platform}
+    if damaged:
+        blobs[config["digest"]] = blobs[config["digest"]].replace(b"linux", b"LINUX")
     files = {
         "index.json": json.dumps({"schemaVersion": 2, "mediaType": oci.INDEX,
                                   "manifests": [image]}).encode(),
@@ -100,6 +104,9 @@ class NativeArchiveTest(unittest.TestCase):
             ({"platform": "arm64"}, "descriptor platform"),
             ({"wrong_diff": True}, "uncompressed layer digest"),
             ({"wrong_sbom": True}, "inventory does not match"),
+            ({"version": "1.2.2"}, "wrong image version"),
+            ({"revision": "b" * 40}, "wrong image revision"),
+            ({"damaged": True}, "blob does not match descriptor"),
         ):
             with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, error):
                 self.read(**changes)
@@ -154,6 +161,31 @@ esac
                     **os.environ, "PATH": f"{root}:{os.environ['PATH']}", "RUNNER_TEMP": str(root),
                     "TAGS": str(root / "tags"), "GITHUB_STEP_SUMMARY": str(root / "summary")})
                 self.assertEqual((root / "tags/latest").read_text(), latest)
+
+    @unittest.skipUnless(os.name == "posix" and shutil.which("jq") and shutil.which("bash"), "bash and jq required")
+    def test_agent_latest_follows_the_newest_version_also_on_a_retry(self):
+        workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        step = re.search(r"- name: Point latest at the newest published agent\n(.*?)run: \|\n(.*?)\n\n", workflow, re.S)
+        # A retry finds the version already published and skips the push.
+        self.assertNotIn("steps.published.outputs.published ==", step[1])
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            skopeo = root / "skopeo"
+            skopeo.write_text('''#!/bin/bash
+last="${@: -1}"
+case "$1" in
+    list-tags) echo '{"Tags": ["1.0.9", "1.0.10", "1.0.10-amd64", "latest"]}';;
+    copy) printf index > "$ROOT/latest";;
+    inspect) cat "$ROOT/latest";;
+esac
+''')
+            skopeo.chmod(0o755)
+            for version, moved in (("1.0.9", False), ("1.0.10", True)):
+                subprocess.run(["bash", "-c", textwrap.dedent(step[2])], check=True, env={
+                    **os.environ, "PATH": f"{root}:{os.environ['PATH']}", "ROOT": str(root), "AGENT_VERSION": version,
+                    "REPOSITORY": "registry.example.invalid/agent", "INDEX": sha256(b"index"),
+                    "GITHUB_STEP_SUMMARY": str(root / "summary")})
+                self.assertEqual((root / "latest").exists(), moved)
 
     def test_caddy_build_is_fixed_by_go_sum(self):
         module = (ROOT / "ops/caddy/go.mod").read_text(encoding="utf-8")
@@ -239,7 +271,13 @@ class ReleaseInputsTest(unittest.TestCase):
                 self.assertEqual({p.name: p.read_bytes() for p in output.iterdir()}, payloads)
             self.assertTrue(all(call.args == (repo, "releases/11") for call in api.call_args_list))
             self.assertEqual(verify.call_count, 2)
-            self.assertIn("--source-ref", verify.call_args.args[0])
+            # Every flag narrows who could have signed the manifest.
+            self.assertEqual(verify.call_args.args[0], [
+                "gh", "attestation", "verify", str(output / release.MANIFEST), "--repo", repo,
+                "--bundle", str(output / release.BUNDLE), "--signer-workflow", f"{repo}/{release.WORKFLOW}",
+                "--signer-digest", REVISION, "--source-digest", REVISION,
+                "--source-ref", f"refs/tags/v{VERSION}", "--deny-self-hosted-runners"])
+            self.assertEqual(verify.call_args.kwargs, {"check": True})
 
             with self.assertRaisesRegex(ValueError, "reviewed copy"):
                 release.reviewed(repo, VERSION, REVISION, 11, "f" * 64, root / "replaced-manifest")
@@ -247,6 +285,55 @@ class ReleaseInputsTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "asset digest mismatch"):
                 release.reviewed(repo, VERSION, REVISION, 11, manifest_hash, root / "replaced-image")
 
+
+    def test_prepare_takes_only_the_scanned_candidate_of_this_commit(self):
+        repo = "example/sekvyr"
+        names = [f"{component}-{arch}" for component, arches in oci.PLATFORMS.items() for arch in arches]
+        packed = io.BytesIO()
+        with zipfile.ZipFile(packed, "w") as archive:
+            for name in release.NATIVE_FILES:
+                archive.writestr(name, name)
+
+        def prepare(root, candidate=(), ci=(), payload=packed.getvalue()):
+            run = {"id": 12, "run_attempt": 2, "path": release.WORKFLOW, "event": "push",
+                   "conclusion": "success", "head_branch": BRANCH, "head_sha": REVISION, **dict(candidate)}
+            passed = {"id": 7, "run_attempt": 1, "event": "push", "conclusion": "success",
+                      "head_branch": BRANCH, "head_sha": REVISION, **dict(ci)}
+            artifacts = [{"artifacts": [
+                {"name": f"{name}-attempt-2", "id": number, "digest": sha256(packed.getvalue()), "expired": False,
+                 "workflow_run": {"id": 12, "head_branch": BRANCH, "head_sha": REVISION}}
+                for number, name in enumerate(names, 1)]}]
+
+            def api(_repo, endpoint, *_args):
+                if endpoint.startswith("actions/workflows/"):
+                    return {"workflow_runs": [passed]}
+                return artifacts if "artifacts" in endpoint else run
+
+            def assemble(_root, output, *_args):
+                output.mkdir()
+                for name in release.FILES:
+                    (output / name).write_text(name)
+                return {name: sha256(name.encode()) for name in oci.PLATFORMS}
+
+            with patch.object(release, "api", side_effect=api), patch.object(release, "assemble", side_effect=assemble), \
+                    patch.object(release, "download", side_effect=lambda _r, _e, path: path.write_bytes(payload)):
+                release.prepare(repo, VERSION, REVISION, 12, 2, root / "out")
+            return release.checked_manifest(root / "out", repo, VERSION, REVISION)
+
+        with TemporaryDirectory() as directory:
+            manifest = prepare(Path(directory))
+            self.assertEqual(manifest["candidate"]["run_id"], 12)
+            self.assertEqual(manifest["ci"], {"run_id": 7, "attempt": 1})
+        refusals = [({"candidate": {key: value}}, "did not scan this release") for key, value in (
+            ("id", 13), ("run_attempt", 1), ("path", ".github/workflows/ci.yml"), ("event", "workflow_dispatch"),
+            ("conclusion", "failure"), ("head_branch", "main"), ("head_sha", "b" * 40))]
+        refusals += [({"ci": {key: value}}, "did not pass") for key, value in (
+            ("event", "pull_request"), ("conclusion", "failure"), ("head_branch", "main"), ("head_sha", "b" * 40))]
+        refusals.append(({"payload": b"substituted"}, "artifact digest mismatch"))
+        for change, error in refusals:
+            with self.subTest(change=change), TemporaryDirectory() as directory, \
+                    self.assertRaisesRegex(ValueError, error):
+                prepare(Path(directory), **change)
 
     def test_stable_and_candidate_tags_share_one_path(self):
         self.assertEqual(release.release_tag("refs/tags/v1.2.3"), (False, "1.2.3"))

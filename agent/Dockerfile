@@ -19,6 +19,8 @@ FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c60
 # binary comes from the build stage and does not change.
 RUN apk upgrade --no-cache
 COPY --from=build /out/sekvyr /usr/local/bin/sekvyr
+# The agent uses nothing but the Go standard library.
+COPY --from=build /usr/local/go/LICENSE /usr/share/licenses/go/LICENSE
 USER 65534:65534
 ENTRYPOINT ["/usr/local/bin/sekvyr"]
 CMD ["help"]
