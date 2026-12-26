@@ -16,7 +16,7 @@ from unittest.mock import patch
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from application import (API, APP, CHECKPOINT, FENCER_SA, LEASE, RESOURCE, RELOADER_OPTOUT,
-    SA, STORE, TARGET, Application, application_manifest, binding_identity, write_values_once)
+    SA, STORE, TARGET, Application, application_manifest, binding_identity, poke_resource, write_values_once)
 from fixture import TrialFixture, canonical
 from protocol import ProtocolAuthority, key_descriptor, domain
 
@@ -127,6 +127,39 @@ class ApplicationGuards(unittest.TestCase):
             with self.subTest(operation=operation), self.assertRaisesRegex(RuntimeError, "Unsafe"):
                 self.app.patch("Secret", TARGET, [operation])
         self.assertFalse(any(call[0][0] == "patch" for call in self.cluster.calls))
+
+    def poke_against(self, moves):
+        """Refuse every patch; the operator moves resourceVersion for the first ones."""
+        cr = {"metadata": {"uid": "cr-uid", "resourceVersion": "10", "annotations": {"kept": "yes"}}}
+        patches = []
+
+        class Owner:
+            def get(self, kind, name):
+                return copy.deepcopy(cr)
+
+            def patch(self, kind, name, operations):
+                patches.append(operations)
+                if len(patches) <= moves:
+                    cr["metadata"]["resourceVersion"] = str(10 + len(patches))
+                    raise RuntimeError("Isolated Kubernetes operation failed")
+                if moves < 0:
+                    raise RuntimeError("Isolated Kubernetes operation failed")
+                return cr
+        return Owner(), patches
+
+    def test_poke_retries_only_a_concurrent_status_write(self):
+        owner, patches = self.poke_against(2)
+        poke_resource(owner, RESOURCE, "trial")
+        self.assertEqual(len(patches), 3)
+        self.assertEqual(patches[-1][0]["value"]["kept"], "yes")
+        owner, patches = self.poke_against(-1)
+        with self.assertRaisesRegex(RuntimeError, "operation failed"):
+            poke_resource(owner, RESOURCE, "trial")
+        self.assertEqual(len(patches), 1)
+        owner, patches = self.poke_against(100)
+        with self.assertRaisesRegex(RuntimeError, "operation failed"):
+            poke_resource(owner, RESOURCE, "trial")
+        self.assertEqual(len(patches), 5)
 
     def test_application_is_precreated_stopped_envfrom_and_reloader_optout(self):
         with self.assertRaises(ValueError):

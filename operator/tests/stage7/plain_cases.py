@@ -6,7 +6,7 @@ import json
 import re
 import uuid
 
-from application import wait
+from application import poke_resource, wait
 from app_modes import Stage7Applications, require
 from fixture import canonical, write_private
 from panel_cases import PanelCases
@@ -46,9 +46,7 @@ class PlainCases:
 
     def poke(self):
         p = self.installation
-        current = p.owned.get("SekvyrSecret", p.cr_name)
-        annotations = dict(current["metadata"].get("annotations", {}), **{"stage7-trial-reconcile": uuid.uuid4().hex})
-        p.owned.patch("SekvyrSecret", p.cr_name, [{"op": "add", "path": "/metadata/annotations", "value": annotations}])
+        poke_resource(p.owned, p.cr_name, "stage7-trial-reconcile")
 
     def publish(self, pair):
         p = self.installation

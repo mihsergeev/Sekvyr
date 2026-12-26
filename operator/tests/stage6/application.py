@@ -118,6 +118,24 @@ def application_manifest(namespace, python_image, source_name="environment-app-s
         "metadata": {"name": APP, "namespace": namespace, "annotations": dict(RELOADER_OPTOUT)}}
 
 
+def poke_resource(owner, name, annotation, attempts=5):
+    """Annotate a SekvyrSecret to request a reconcile.
+
+    The operator writes the status of the same object, so its resourceVersion can
+    move between the read and the patch. Only that conflict is retried: a refusal
+    with an unchanged resourceVersion is a real failure.
+    """
+    for remaining in reversed(range(attempts)):
+        cr = owner.get("SekvyrSecret", name)
+        annotations = dict(cr["metadata"].get("annotations", {}), **{annotation: uuid.uuid4().hex})
+        try:
+            return owner.patch("SekvyrSecret", name,
+                [{"op": "add", "path": "/metadata/annotations", "value": annotations}])
+        except RuntimeError:
+            if not remaining or owner.get("SekvyrSecret", name)["metadata"]["resourceVersion"] == cr["metadata"]["resourceVersion"]:
+                raise
+
+
 class Application:
     def __init__(self, cluster, protocol):
         self.cluster, self.protocol, self.task = cluster, protocol, cluster.task
@@ -615,11 +633,7 @@ class Application:
         return cr
 
     def poke(self):
-        cr = self.get("SekvyrSecret", RESOURCE)
-        annotations = dict(cr["metadata"].get("annotations", {}))
-        annotations["stage6-trial-reconcile"] = uuid.uuid4().hex
-        return self.patch("SekvyrSecret", RESOURCE,
-            [{"op": "add", "path": "/metadata/annotations", "value": annotations}])
+        return poke_resource(self, RESOURCE, "stage6-trial-reconcile")
 
     def unavailable(self):
         cr = self.get("SekvyrSecret", RESOURCE)
