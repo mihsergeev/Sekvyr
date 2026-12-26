@@ -18,14 +18,14 @@ _PROFILES = (
 # Root fills measured reviewed build identities, never inferred from live state.
 # No importer, creator or recovery is usable while any pin remains unset.
 REVIEWED_ARTIFACTS = {
-    "operator_image": "ghcr.io/mihsergeev/sekvyr-operator@sha256:d7ddb4266c4862739f34d5279b58b1ae0e9c153ba9447300a5b89558b7c8db9d",
-    "backend_image": "ghcr.io/mihsergeev/sekvyr-backend@sha256:e6711c43b8136cffafbc4fb4c198bf6fc54a0ae92fddac8c366dcae144d4089c",
+    "operator_image": "ghcr.io/mihsergeev/sekvyr-operator@sha256:ba06d078196aeb434249cbfc366ae22635bba5eb6b4194feb6218b16968892d6",
+    "backend_image": "ghcr.io/mihsergeev/sekvyr-backend@sha256:6660cb4c0f03915672c53da9544b24edad25292f69f3a8c10aaca25ed902a5d7",
     "recovery_sha256": "c016707347255f05bd643ef40d2333c549f646dffb2d234fba0bf3cfaf735a18",
-    "provision_sha256": "5d8c2fc799761d951f3ef44512b0ef78dfd2957426ceb67ed42c06f7b972c04f",
+    "provision_sha256": "7ff4b959a89c9af1603a2e14ea02a0078ff9d0aed9e4519d5da4e8899046c2ec",
 }
 # Release versions of the pinned operator and backend images above.
 OPERATOR_VERSION = "0.1.6"
-BACKEND_VERSION = "1.2.6"
+BACKEND_VERSION = "1.2.7"
 _RECEIPT_FORMAT = "sekvyr-stage8-kind-profile-v1"
 PROFILE_RECEIPT = "stage8-profile.json"
 
