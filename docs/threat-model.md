@@ -120,11 +120,14 @@ chooses.
 its place: environment, secret id, key name and version number are part of the
 cipher's associated data, and on reading the panel also checks that the key's
 name and folder match those of the version. Copying a value from dev to prod,
-swapping two values, or giving a value another key's name or folder by editing
-tables all fail - the read errors out instead of silently returning something
-plausible.
+swapping two values, or giving a value another key's name by editing tables all
+fail - the read errors out instead of silently returning something plausible.
 
-**What remains.** Signing in as a person. The accounts live in the same
+**What remains.** The folder is not part of the associated data. Changing it in
+one table is noticed, while a consistent change in two moves the key to another
+folder, and whoever may read that folder reads the key.
+
+Signing in as a person. The accounts live in the same
 database: with write access to the tables one can give the owner another
 password hash, switch the second factor off and sign in, and an unsealed panel
 will return the values of ordinary projects. What stands in the way is a sealed

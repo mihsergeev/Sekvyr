@@ -20,6 +20,7 @@ GCM проверяет тег до того, как отдать открыты�
 
 from __future__ import annotations
 
+import base64
 import os
 
 from cryptography.exceptions import InvalidTag
@@ -50,10 +51,21 @@ def encrypt(key: bytes, plaintext: bytes, aad: str) -> tuple[bytes, bytes]:
 def decrypt(key: bytes, nonce: bytes, ciphertext: bytes, aad: str) -> bytes:
     try:
         return AESGCM(key).decrypt(nonce, ciphertext, aad.encode())
-    except InvalidTag as exc:
+    except (InvalidTag, ValueError) as exc:
+        # ValueError - nonce не той длины: испорченная строка базы.
         # Наружу отдаем одну и ту же ошибку на все причины: по разнице "не тот
         # ключ" и "не то место" подбирают, что именно подменено.
         raise DecryptionError("шифротекст не сошёлся") from exc
+
+
+def decrypt_text(key: bytes, nonce: str, ciphertext: str, aad: str) -> bytes:
+    """decrypt для строк базы. Испорченный base64 - та же ошибка, что и
+    испорченный шифротекст: одна строка не должна ронять аварийный архив."""
+    try:
+        raw = base64.b64decode(nonce), base64.b64decode(ciphertext)
+    except ValueError as exc:
+        raise DecryptionError("шифротекст не сошёлся") from exc
+    return decrypt(key, *raw, aad)
 
 
 # --- "адреса" для AAD ------------------------------------------------------

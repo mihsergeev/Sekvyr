@@ -128,7 +128,7 @@ class EnvOut(BaseModel):
 
 
 def _check_slug(slug: str, what: str = "проекта") -> None:
-    if not SLUG.match(slug):
+    if not SLUG.fullmatch(slug):
         # Что именно не понравилось, должно быть видно из ответа: одно и то же
         # сообщение про "имя проекта" при создании окружения сбивает с толку.
         raise HTTPException(

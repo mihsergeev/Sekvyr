@@ -96,8 +96,8 @@ const EXACT: Record<string, string> = {
   'публичный ключ не разбирается как base64': 'the public key is not valid base64',
   'публичный ключ должен быть длиной 32 или 65 байт':
     'the public key must be 32 or 65 bytes long',
-  'в проект с шифрованием в браузере можно класть только запечатанные значения — панель не должна видеть открытый текст':
-    'a project with browser-side encryption only accepts sealed values: the panel must not see plaintext',
+  'в проект с шифрованием в браузере можно класть только запечатанные значения — панель не должна видеть открытый текст. Если шифрование включили только что, обновите страницу':
+    'a project with browser-side encryption only accepts sealed values: the panel must not see plaintext. If encryption was turned on just now, reload the page',
   'запечатанное значение не того размера': 'the sealed value has the wrong size',
   'запечатанное значение не разбирается как base64': 'the sealed value is not valid base64',
   'обёртка': 'the wrap',
@@ -502,8 +502,8 @@ const TEMPLATES: [string, string][] = [
   ],
   ['в файле {} ключей - больше предела {}: разбейте его на части', 'the file has {0} keys, more than the limit of {1}: split it into parts'],
   [
-    'папка "{}" не переживет выгрузку и обратную заливку: в пути не бывает пробелов, # и управляющих символов',
-    'the folder "{0}" would not survive an export and import back: a path has no spaces, # or control characters',
+    'папка "{}" не переживет выгрузку и обратную заливку: в пути не бывает пробелов, #, управляющих и невидимых символов',
+    'the folder "{0}" would not survive an export and import back: a path has no spaces, #, control or invisible characters',
   ],
   ['поколение {}, перешифровано версий: {}', 'generation {0}, versions re-encrypted: {1}'],
   ['к версии {}, стала версия {}', 'back to version {0}, now version {1}'],

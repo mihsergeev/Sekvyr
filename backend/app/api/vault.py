@@ -404,9 +404,15 @@ async def _commit_root_rotation(
     except (Exception, asyncio.CancelledError):
         # Ошибка связи могла прийти уже после коммита. Сверяем с БД, прежде
         # чем решать, какой ключ оставить в памяти и что делать с файлом.
+        # Связь могла оборваться и посреди коммита: база его еще завершает, а
+        # маркер пока прежний. Поэтому сначала ждем ту транзакцию, она держит
+        # блокировку ключей: иначе единственная копия нового ключа стиралась, а
+        # значения уже были под ним.
         try:
             await session.rollback()
+            await envkeys.wait_for_material(session)
             meta = await sealbox.read_meta(session)
+            await session.rollback()
         except Exception:
             box.seal()
             raise
@@ -502,6 +508,10 @@ async def rotate_root(
             # A lost reply can be retried even after restart. Matching the
             # verifier establishes that this exact prepared key was committed.
             if sealbox.check_root(_prepared_root(body, mode=meta.mode, shares=meta.shares), meta):
+                # Панель открыта прежним ключом, а смена состоялась: значения не
+                # читаются. Запертую повтор не отпирает.
+                if box.unsealed and not sealbox.check_root(box.root(), meta):
+                    box.set_root(_prepared_root(body, mode=meta.mode, shares=meta.shares))
                 return RotateOut(root_generation=meta.generation, rewrapped_keys=0)
         raise HTTPException(status.HTTP_409_CONFLICT, "Поколение изменилось: подготовьте смену ключа заново")
 

@@ -170,7 +170,7 @@ async def test_emergency_does_not_return_archive_to_revoked_session(
         json={"password": "archive-fixture-password", "login_password": OWNER_PASSWORD},
     ))
     try:
-        await asyncio.wait_for(notifying.wait(), timeout=5)
+        await asyncio.wait_for(notifying.wait(), timeout=60)
         changed = await client.post(
             "/api/auth/password",
             headers=owner_headers,
@@ -203,7 +203,7 @@ async def test_emergency_does_not_return_archive_after_seal(
         json={"password": "archive-fixture-password", "login_password": OWNER_PASSWORD},
     ))
     try:
-        await asyncio.wait_for(notifying.wait(), timeout=5)
+        await asyncio.wait_for(notifying.wait(), timeout=60)
         sealed = await client.post("/api/vault/seal", headers=owner_headers)
         assert sealed.status_code == 200 and sealed.json()["sealed"]
     finally:

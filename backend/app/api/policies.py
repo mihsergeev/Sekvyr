@@ -15,7 +15,7 @@ from fastapi import APIRouter, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from app import access, alerts, audit, machines
+from app import access, alerts, audit, machines, secrets_store
 from app.roles import ADMIN, VIEWER
 from app.audit import to_utc
 from app.deps import CurrentUser, PanelAdminUser, SessionDep, peer_ip
@@ -26,6 +26,7 @@ from app.models import (
     MachineIdentity,
     Policy,
     Project,
+    Secret,
     User,
 )
 
@@ -216,12 +217,21 @@ async def create_policy(
         if project_id is not None and await session.get(Project, project_id) is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Проект не найден")
 
+    # Папку с пробелом или невидимым символом завести нельзя, и запрет на нее
+    # молча не действовал бы. Папки, заведенные до этой проверки, - исключение.
+    prefix = access.normalize_prefix(body.path_prefix)
+    if await session.scalar(select(Secret.id).where(Secret.path == prefix).limit(1)) is None:
+        try:
+            secrets_store.check_path(prefix)
+        except secrets_store.BadName as exc:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+
     policy = Policy(
         subject_type=body.subject_type,
         subject_id=body.subject_id,
         project_id=project_id,
         environment_id=body.environment_id,
-        path_prefix=access.normalize_prefix(body.path_prefix),
+        path_prefix=prefix,
         actions=",".join(sorted(set(body.actions))),
         effect=body.effect,
         expires_at=_parse_expires(body.expires_at),

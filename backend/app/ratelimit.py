@@ -15,7 +15,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import delete, func, select, text
+from sqlalchemy import delete, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import LoginFailure
@@ -43,10 +43,13 @@ def _now(now: float | None) -> datetime:
 
 
 async def _recent(session: AsyncSession, key: str, moment: datetime) -> int:
+    # Верхняя граница: попытки, записанные с часами впереди, после исправления
+    # часов держали бы вход закрытым до того времени.
+    window = timedelta(seconds=WINDOW)
     return int(await session.scalar(
         select(func.count())
         .select_from(LoginFailure)
-        .where(LoginFailure.key == key, LoginFailure.ts >= moment - timedelta(seconds=WINDOW))
+        .where(LoginFailure.key == key, LoginFailure.ts.between(moment - window, moment + window))
     ) or 0)
 
 
@@ -68,7 +71,10 @@ async def _add(session: AsyncSession, key: str, moment: datetime) -> LoginFailur
     session.add(row)
     # чистим то, что уже никогда не попадет в окно, - таблица не растет
     await session.execute(
-        delete(LoginFailure).where(LoginFailure.ts < moment - timedelta(seconds=LOCKOUT))
+        delete(LoginFailure).where(or_(
+            LoginFailure.ts < moment - timedelta(seconds=LOCKOUT),
+            LoginFailure.ts > moment + timedelta(seconds=WINDOW),
+        ))
     )
     return row
 

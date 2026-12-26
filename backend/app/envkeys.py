@@ -21,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import crypto, settings_store
 from app.models import EnvKey
-from app.sealbox import ROOT_GENERATION, SealBox, SealedError, b64, check_root, read_meta, unb64
+from app.sealbox import ROOT_GENERATION, SealBox, SealedError, b64, check_root, read_meta
 
 
 class MissingKeyError(Exception):
@@ -49,6 +49,14 @@ async def lock_material(session: AsyncSession, *, exclusive: bool = False) -> No
         return
     fn = "pg_advisory_xact_lock" if exclusive else "pg_advisory_xact_lock_shared"
     await session.execute(text(f"SELECT {fn}(:key)"), {"key": MATERIAL_LOCK})
+
+
+async def wait_for_material(session: AsyncSession) -> None:
+    """Дождаться конца чужой смены ключа. Не дольше полуминуты: соединение,
+    оборванное с одной стороны, база может считать живым."""
+    if session.get_bind().dialect.name == "postgresql":
+        await session.execute(text("SET LOCAL lock_timeout = '30s'"))
+    await lock_material(session, exclusive=True)
 
 
 async def create(
@@ -85,14 +93,13 @@ def _unwrap(box: SealBox, row: EnvKey, before: tuple[bytes, ...]) -> bytes:
     # Читатель мог получить обертку по обе стороны коммита. Доступность
     # проверяем после запроса, чтобы запирание сейфа не пропустить.
     roots = tuple(dict.fromkeys((*box.root_candidates(), *before)))
-    nonce, wrapped = unb64(row.nonce), unb64(row.wrapped_key)
     aad = crypto.env_key_aad(env_id=row.environment_id, generation=row.generation)
     for root in roots[:-1]:
         try:
-            return crypto.decrypt(root, nonce, wrapped, aad)
+            return crypto.decrypt_text(root, row.nonce, row.wrapped_key, aad)
         except crypto.DecryptionError:
             pass
-    return crypto.decrypt(roots[-1], nonce, wrapped, aad)
+    return crypto.decrypt_text(roots[-1], row.nonce, row.wrapped_key, aad)
 
 
 async def active(session: AsyncSession, box: SealBox, env_id: int) -> tuple[int, bytes]:
@@ -139,7 +146,7 @@ async def rewrap_for_new_root(
     rows = list(await session.scalars(select(EnvKey)))
     for row in rows:
         aad = crypto.env_key_aad(env_id=row.environment_id, generation=row.generation)
-        key = crypto.decrypt(old_root, unb64(row.nonce), unb64(row.wrapped_key), aad)
+        key = crypto.decrypt_text(old_root, row.nonce, row.wrapped_key, aad)
         nonce, wrapped = crypto.encrypt(new_root, key, aad)
         row.nonce = b64(nonce)
         row.wrapped_key = b64(wrapped)

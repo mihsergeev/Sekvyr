@@ -37,7 +37,7 @@ from app.models import (
     SecretVersion,
     User,
 )
-from app.sealbox import SealBox, b64, unb64
+from app.sealbox import SealBox, b64
 
 STATUS_CURRENT = "current"
 STATUS_SUPERSEDED = "superseded"
@@ -277,10 +277,10 @@ async def _plain(session: AsyncSession, box: SealBox, secret: Secret, version: S
 
 
 def _decrypt(key: bytes, secret: Secret, version: SecretVersion) -> str:
-    return crypto.decrypt(
+    return crypto.decrypt_text(
         key,
-        unb64(version.nonce),
-        unb64(version.ciphertext),
+        version.nonce,
+        version.ciphertext,
         crypto.value_aad(
             env_id=secret.environment_id,
             secret_id=secret.id,
@@ -609,9 +609,8 @@ class BadName(ValueError):
 # Кроме того, что ломает файл, - невидимое: управляющие C1, переворот строки
 # (U+202E) и символы нулевой ширины. В файле они живут, но в интерфейсе и в
 # журнале имя с ними выглядит как другое, а агент C1 все равно пропускает.
-_BAD_NAME = re.compile(
-    r"[\s=\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]"
-)
+_INVISIBLE = r"\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff"
+_BAD_NAME = re.compile(rf"[\s={_INVISIBLE}]")
 
 
 # Что docker compose принимает в имени переменной: буквы (и кириллицу), цифры,
@@ -624,7 +623,9 @@ _NAME_OK = re.compile(r"[\w.\-]+")
 # Метка папки в выгрузке - "# /путь" до конца строки без пробелов. Папку с
 # пробелом или # она прочитать не может: при обратной заливке ключ уезжал в
 # соседнюю папку и перезаписывал чужой. Поэтому таких папок не заводим.
-_BAD_PATH = re.compile(r"[\s#\x00-\x1f\x7f]")
+# Невидимое запрещено, как и в имени ключа: в списке и в журнале такая папка
+# неотличима от соседней.
+_BAD_PATH = re.compile(rf"[\s#{_INVISIBLE}]")
 
 
 def one_per_name(secrets: list[Secret]) -> list[Secret]:
@@ -648,7 +649,7 @@ def check_path(path: str) -> None:
     if _BAD_PATH.search(path):
         raise BadName(
             f'папка "{path[:60]}" не переживет выгрузку и обратную заливку: в пути '
-            "не бывает пробелов, # и управляющих символов"
+            "не бывает пробелов, #, управляющих и невидимых символов"
         )
 
 
@@ -910,7 +911,7 @@ async def rotate_env_key(session: AsyncSession, box: SealBox, env_id: int) -> tu
                     # ни после смены. Остается как есть.
                     continue
                 keys[version.env_key_generation] = key
-            plain = crypto.decrypt(key, unb64(version.nonce), unb64(version.ciphertext), aad)
+            plain = crypto.decrypt_text(key, version.nonce, version.ciphertext, aad)
             nonce, ciphertext = crypto.encrypt(new_key, plain, aad)
             version.nonce = b64(nonce)
             version.ciphertext = b64(ciphertext)
