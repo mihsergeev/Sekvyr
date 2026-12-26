@@ -231,6 +231,9 @@ const bodyTimeout = 5 * time.Second
 // complete body, because the server watches the connection during the handler. After
 // a failure it stays, so the server does not wait for the rest of the body either.
 func readBody(w http.ResponseWriter, r *http.Request, max int) ([]byte, error) {
+	if whole, ok := r.Body.(wholeBody); ok && len(whole.raw) <= max {
+		return whole.raw, nil
+	}
 	connection := http.NewResponseController(w)
 	limited := connection.SetReadDeadline(time.Now().Add(bodyTimeout)) == nil
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, int64(max)))
@@ -243,9 +246,23 @@ func readBody(w http.ResponseWriter, r *http.Request, max int) ([]byte, error) {
 	return raw, nil
 }
 
+// wholeBody is a body that Handler has already read: readBody takes it without a copy.
+type wholeBody struct {
+	*bytes.Reader
+	raw []byte
+}
+
+func (wholeBody) Close() error { return nil }
+
 const (
 	workSlots   = 8
 	intakeSlots = 32
+	// Reviews above smallBody bytes are counted separately: anyone who reaches the
+	// port can send them, and each one costs megabytes until it is answered.
+	smallBody   = 64 << 10
+	largeSlots  = 4
+	largeQueue  = 32
+	largeWait   = time.Second
 	readyMaxAge = time.Second
 	readyLimit  = 30 * time.Second
 )
@@ -255,17 +272,29 @@ const (
 // each other and never an admission request.
 type intake struct {
 	mu   sync.Mutex
-	open []*http.ResponseController
+	open []unfinished
+}
+
+type unfinished struct {
+	connection *http.ResponseController
+	since      time.Time
 }
 
 func (i *intake) enter(connection *http.ResponseController) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	if len(i.open) >= intakeSlots {
-		_ = i.open[0].SetReadDeadline(time.Unix(1, 0))
+		i.dropOldest(0)
+	}
+	i.open = append(i.open, unfinished{connection, time.Now()})
+}
+
+// dropOldest is called with the lock held.
+func (i *intake) dropOldest(age time.Duration) {
+	if len(i.open) > 0 && time.Since(i.open[0].since) >= age {
+		_ = i.open[0].connection.SetReadDeadline(time.Unix(1, 0))
 		i.open = i.open[1:]
 	}
-	i.open = append(i.open, connection)
 }
 
 // leave returns before the handler does, so no deadline is ever set on a finished
@@ -273,10 +302,51 @@ func (i *intake) enter(connection *http.ResponseController) {
 func (i *intake) leave(connection *http.ResponseController) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	if n := slices.Index(i.open, connection); n >= 0 {
+	if n := slices.IndexFunc(i.open, func(u unfinished) bool { return u.connection == connection }); n >= 0 {
 		i.open = slices.Delete(i.open, n, n+1)
 	}
 }
+
+// large bounds the reviews above smallBody. A slot is held from the rest of the body
+// to the answer, and only one such review is parsed at a time.
+type large struct {
+	queue      chan struct{}
+	slots      chan struct{}
+	parse      chan struct{}
+	unfinished intake
+}
+
+// enter waits for a slot. A body that is still unfinished after largeWait gives its
+// slot back, slots of complete ones are only waited for. The queue is bounded too:
+// everyone in it already holds smallBody bytes.
+func (l *large) enter(ctx context.Context) bool {
+	select {
+	case l.queue <- struct{}{}:
+		defer func() { <-l.queue }()
+	default:
+		return false
+	}
+	timer := time.NewTicker(largeWait / 4)
+	defer timer.Stop()
+	limit := time.NewTimer(bodyTimeout)
+	defer limit.Stop()
+	for {
+		select {
+		case l.slots <- struct{}{}:
+			return true
+		case <-timer.C:
+			l.unfinished.mu.Lock()
+			l.unfinished.dropOldest(largeWait)
+			l.unfinished.mu.Unlock()
+		case <-limit.C:
+			return false
+		case <-ctx.Done():
+			return false
+		}
+	}
+}
+
+func (l *large) leave() { <-l.slots }
 
 // readiness answers every probe from one shared check: a probe needs no
 // credentials, and each check reads the journal.
@@ -345,14 +415,17 @@ func (p *readiness) check(r *http.Request) {
 }
 
 // Handler bounds the journal replays of the service. A request takes a work slot
-// only when its body is complete. Unfinished bodies and readiness probes are
-// bounded separately, so neither can hold the slots of admission or the grant API.
+// only when its body is complete. Unfinished bodies, large reviews and readiness
+// probes are bounded separately, so none can hold the slots of admission or the
+// grant API.
 func Handler(service http.Handler) http.Handler {
-	work, unfinished := make(chan struct{}, workSlots), &intake{}
+	work, small := make(chan struct{}, workSlots), &intake{}
+	bulk := &large{queue: make(chan struct{}, largeQueue), slots: make(chan struct{}, largeSlots), parse: make(chan struct{}, 1)}
 	ready := &readiness{service: service}
-	receive := func(w http.ResponseWriter, r *http.Request) bool {
+	// receive reads the body. A nil done means that the request is already answered.
+	receive := func(w http.ResponseWriter, r *http.Request) (done func()) {
 		if r.Method != http.MethodPost {
-			return true
+			return func() {}
 		}
 		maximum := 4096
 		// A refusal must not wait for the rest of a body it never reads.
@@ -361,23 +434,51 @@ func Handler(service http.Handler) http.Handler {
 			maximum = maxAdmissionBytes
 		} else if len(r.Header.Values("Authorization")) != 1 {
 			httpError(w, http.StatusUnauthorized, "AuthenticationDenied")
-			return false
+			return nil
 		}
 		connection := http.NewResponseController(w)
 		limited := connection.SetReadDeadline(time.Now().Add(bodyTimeout)) == nil
-		unfinished.enter(connection)
-		raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, int64(maximum)))
-		unfinished.leave(connection)
+		body := http.MaxBytesReader(w, r.Body, int64(maximum))
+		small.enter(connection)
+		raw, err := io.ReadAll(io.LimitReader(body, smallBody+1))
+		small.leave(connection)
+		done = func() {}
+		if err == nil && len(raw) > smallBody {
+			if !bulk.enter(r.Context()) {
+				httpError(w, http.StatusServiceUnavailable, "FencerBusy")
+				return nil
+			}
+			done = bulk.leave
+			if limited {
+				_ = connection.SetReadDeadline(time.Now().Add(bodyTimeout))
+			}
+			bulk.unfinished.enter(connection)
+			whole := bytes.NewBuffer(make([]byte, 0, maximum+bytes.MinRead))
+			whole.Write(raw)
+			_, err = whole.ReadFrom(body)
+			bulk.unfinished.leave(connection)
+			raw = whole.Bytes()
+		}
 		if err != nil {
+			done()
 			httpError(w, http.StatusBadRequest, "RequestInvalid")
-			return false
+			return nil
 		}
 		if limited {
 			_ = connection.SetReadDeadline(time.Time{})
 		}
 		w.Header().Del("Connection")
-		r.Body = io.NopCloser(bytes.NewReader(raw))
-		return true
+		if len(raw) > smallBody {
+			select {
+			case bulk.parse <- struct{}{}:
+				done = func() { <-bulk.parse; bulk.leave() }
+			case <-r.Context().Done():
+				done()
+				return nil
+			}
+		}
+		r.Body = wholeBody{bytes.NewReader(raw), raw}
+		return done
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Path == "/readyz" && validRequestQuery(r) {
@@ -385,9 +486,11 @@ func Handler(service http.Handler) http.Handler {
 			return
 		}
 		if r.URL.Path != "/healthz" {
-			if !receive(w, r) {
+			done := receive(w, r)
+			if done == nil {
 				return
 			}
+			defer done()
 			select {
 			case work <- struct{}{}:
 				defer func() { <-work }()

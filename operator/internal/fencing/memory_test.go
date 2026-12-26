@@ -6,11 +6,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	admissionv1 "k8s.io/api/admission/v1"
 )
@@ -101,5 +104,95 @@ func TestDeletedNameIsCaseSensitive(t *testing.T) {
 		if name, ok := requestName(request); name != want || ok != (want != "") {
 			t.Errorf("%s: %q %v", raw, name, ok)
 		}
+	}
+}
+
+type countingService struct {
+	http.Handler
+	mu            sync.Mutex
+	large, most   int
+	small         int
+	entered, wait chan struct{}
+}
+
+func (c *countingService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	raw, _ := io.ReadAll(r.Body)
+	c.mu.Lock()
+	if len(raw) <= smallBody {
+		c.small++
+		c.mu.Unlock()
+		return
+	}
+	c.large++
+	c.most = max(c.most, c.large)
+	c.mu.Unlock()
+	c.entered <- struct{}{}
+	<-c.wait
+	c.mu.Lock()
+	c.large--
+	c.mu.Unlock()
+}
+
+// Large reviews sent at once are parsed one at a time and kept a few at a
+// time. An ordinary review does not wait for them.
+func TestLargeReviewsAreBoundedAndDoNotHoldSmallOnes(t *testing.T) {
+	service := &countingService{entered: make(chan struct{}, 100), wait: make(chan struct{})}
+	server := httptest.NewServer(Handler(service))
+	defer server.Close()
+	post := func(body string) int {
+		res, err := http.Post(server.URL+"/admit", "application/json", strings.NewReader(body))
+		if err != nil {
+			return 0
+		}
+		_, _ = io.Copy(io.Discard, res.Body)
+		_ = res.Body.Close()
+		return res.StatusCode
+	}
+	whole := strings.Repeat(" ", 4*smallBody)
+	var group sync.WaitGroup
+	var mu sync.Mutex
+	codes := map[int]int{}
+	for range largeSlots + 4 {
+		group.Go(func() {
+			code := post(whole)
+			mu.Lock()
+			codes[code]++
+			mu.Unlock()
+		})
+	}
+	<-service.entered
+	if code := post(" "); code != http.StatusOK {
+		t.Fatalf("a small review was refused: %d", code)
+	}
+	close(service.wait)
+	group.Wait()
+	if service.most != 1 || service.small != 1 || codes[http.StatusOK] != largeSlots+4 {
+		t.Fatalf("most %d, small %d, codes %v", service.most, service.small, codes)
+	}
+}
+
+// Large bodies that never end give their slots back to a complete one.
+func TestUnfinishedLargeReviewsAreReplaced(t *testing.T) {
+	service := &countingService{entered: make(chan struct{}, 1), wait: make(chan struct{})}
+	close(service.wait)
+	server := httptest.NewServer(Handler(service))
+	defer server.Close()
+	for range largeSlots {
+		connection, err := net.Dial("tcp", server.Listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer connection.Close()
+		_, _ = fmt.Fprintf(connection, "POST /admit HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n%s", maxAdmissionBytes, strings.Repeat(" ", 2*smallBody))
+	}
+	time.Sleep(300 * time.Millisecond)
+	started := time.Now()
+	res, err := http.Post(server.URL+"/admit", "application/json", strings.NewReader(strings.Repeat(" ", 2*smallBody)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = res.Body.Close()
+	if res.StatusCode != http.StatusOK || time.Since(started) > bodyTimeout-time.Second {
+		t.Fatalf("status %d after %s", res.StatusCode, time.Since(started))
 	}
 }
