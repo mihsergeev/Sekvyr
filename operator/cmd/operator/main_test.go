@@ -1,9 +1,26 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	corev1 "k8s.io/api/core/v1"
 	"testing"
 )
+
+func TestLoggerNeverReachesTheLevelsThatPrintBodies(t *testing.T) {
+	var out bytes.Buffer
+	logger := newLogger(&out)
+	for level := 1; level <= 10; level++ {
+		if logger.V(level).Enabled() {
+			t.Fatal("a verbose level is enabled", level)
+		}
+	}
+	logger.Error(nil, "Resource is not ready", "reason", "StateMissing")
+	var line map[string]any
+	if json.Unmarshal(out.Bytes(), &line) != nil || line["level"] != "ERROR" || line["reason"] != "StateMissing" {
+		t.Fatal("a failure is not written as one JSON line", out.String())
+	}
+}
 
 func TestNamespaceAndSecretCacheIsolation(t *testing.T) {
 	options := managerOptions("test-system", "test-leader", "0", ":8081")

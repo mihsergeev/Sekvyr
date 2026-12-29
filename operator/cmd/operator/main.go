@@ -5,8 +5,11 @@ import (
 	"encoding/hex"
 	"flag"
 	"fmt"
+	"io"
+	"log/slog"
 	"os"
 
+	"github.com/go-logr/logr"
 	api "github.com/mihsergeev/Sekvyr/operator/api/v1alpha1"
 	"github.com/mihsergeev/Sekvyr/operator/internal/controller"
 	"github.com/mihsergeev/Sekvyr/operator/internal/installation"
@@ -43,6 +46,12 @@ func managerOptions(namespace, lease, metrics, probes string) ctrl.Options {
 	}
 }
 
+// newLogger writes JSON lines at the info level. The verbose levels stay off: there
+// client-go prints request and response bodies, Secrets included.
+func newLogger(w io.Writer) logr.Logger {
+	return logr.FromSlogHandler(slog.NewJSONHandler(w, &slog.HandlerOptions{Level: slog.LevelInfo}))
+}
+
 func main() {
 	var installationFile, namespace, serviceAccount, lease, metrics, probes string
 	var leaderElect, enableSync, enableRollout bool
@@ -62,6 +71,7 @@ func main() {
 	flag.StringVar(&metrics, "metrics-bind-address", "0", "Stage 2 metrics endpoint must remain disabled")
 	flag.StringVar(&probes, "health-probe-bind-address", ":8081", "Process health probes, not source synchronization readiness")
 	flag.Parse()
+	ctrl.SetLogger(newLogger(os.Stderr))
 	c, err := installation.LoadFile(installationFile)
 	if err != nil {
 		stop(installation.Reason(err))
@@ -77,7 +87,7 @@ func main() {
 	}
 	kubeConfig, err := ctrl.GetConfig()
 	if err != nil {
-		stop("KubernetesConfigUnavailable")
+		fail(err, "KubernetesConfigUnavailable")
 	}
 	options := managerOptions(namespace, lease, metrics, probes)
 	processIdentity := ""
@@ -102,7 +112,7 @@ func main() {
 	}
 	manager, err := ctrl.NewManager(kubeConfig, options)
 	if err != nil {
-		stop("ManagerUnavailable")
+		fail(err, "ManagerUnavailable")
 	}
 	r := &controller.Reconciler{Client: manager.GetClient(), APIReader: manager.GetAPIReader(), Installation: c, Namespace: namespace, ServiceAccount: serviceAccount}
 	if enableSync {
@@ -112,7 +122,7 @@ func main() {
 		r.Synchronizer = &syncer.Runtime{Config: c, Reader: manager.GetAPIReader(), Writer: manager.GetClient(), TokenFile: panelTokenFile, EnableRollout: enableRollout, PodUID: podUID, LeaseHolderIdentity: processIdentity, FencerTokenFile: fencerTokenFile}
 	}
 	if err := r.SetupWithManager(manager); err != nil {
-		stop("ControllerUnavailable")
+		fail(err, "ControllerUnavailable")
 	}
 	if err := manager.AddHealthzCheck("healthz", healthz.Ping); err != nil {
 		stop("HealthProbeUnavailable")
@@ -122,8 +132,15 @@ func main() {
 	}
 	// Synchronization and workload rollout each require their explicit opt-in.
 	if err := manager.Start(ctrl.SetupSignalHandler()); err != nil {
-		stop("ManagerStopped")
+		fail(err, "ManagerStopped")
 	}
 }
 
 func stop(reason string) { fmt.Fprintln(os.Stderr, reason); os.Exit(1) }
+
+// fail also logs the cause: these errors come from the Kubernetes client and the
+// manager, before or outside any work with Secret data.
+func fail(err error, reason string) {
+	ctrl.Log.WithName("setup").Error(err, "Operator stopped", "reason", reason)
+	stop(reason)
+}

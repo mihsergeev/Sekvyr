@@ -5,6 +5,7 @@ package controller
 import (
 	"context"
 	"reflect"
+	"sync"
 	"time"
 
 	api "github.com/mihsergeev/Sekvyr/operator/api/v1alpha1"
@@ -30,6 +31,8 @@ type Reconciler struct {
 	Namespace      string
 	ServiceAccount string
 	Synchronizer   *syncer.Runtime
+	// The last logged state of each resource, see logState.
+	logged sync.Map
 }
 
 const dataMessage = "Only a complete currently authorized snapshot may update the target."
@@ -214,10 +217,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, nil
 	}
 	var secret api.SekvyrSecret
+	logKey := "SekvyrSecret/" + req.Name
 	if err := r.APIReader.Get(ctx, req.NamespacedName, &secret); err != nil {
 		if apierrors.IsNotFound(err) {
+			r.logged.Delete(logKey)
 			return ctrl.Result{}, nil
 		}
+		ctrl.LoggerFrom(ctx).Error(apiFailure(err), "Cannot read the resource")
 		return ctrl.Result{RequeueAfter: time.Minute}, nil
 	}
 	reason := "VerificationNotImplemented"
@@ -249,6 +255,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 					reason, detail = syncer.Reason(err), syncer.Detail(err)
 				} else {
 					synchronized = &result
+					if result.Changed {
+						ctrl.LoggerFrom(ctx).Info("Target Secret updated", "revision", result.Revision)
+					}
 				}
 			}
 		}
@@ -260,8 +269,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		status.ObservedStoreUID, status.ObservedStoreGeneration = observedStoreUID, observedStoreGeneration
 		secret.Status = status
 	}
+	r.logState(ctx, logKey, string(secret.UID), secret.Status)
 	if !reflect.DeepEqual(secret.Status, before.Status) {
 		if err := r.Client.Status().Patch(ctx, &secret, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
+			logStatusFailure(ctx, err)
 			return ctrl.Result{RequeueAfter: time.Minute}, nil
 		}
 	}
@@ -282,10 +293,13 @@ func (r *StoreReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		return ctrl.Result{}, nil
 	}
 	var store api.SekvyrStore
+	logKey := "SekvyrStore/" + req.Name
 	if err := r.APIReader.Get(ctx, req.NamespacedName, &store); err != nil {
 		if apierrors.IsNotFound(err) {
+			r.logged.Delete(logKey)
 			return ctrl.Result{}, nil
 		}
+		ctrl.LoggerFrom(ctx).Error(apiFailure(err), "Cannot read the resource")
 		return ctrl.Result{RequeueAfter: time.Minute}, nil
 	}
 	reason := "VerificationNotImplemented"
@@ -304,8 +318,10 @@ func (r *StoreReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 			store.Status = r.aggregateStore(ctx, &store, before.Status)
 		}
 	}
+	r.logState(ctx, logKey, string(store.UID), store.Status)
 	if !reflect.DeepEqual(store.Status, before.Status) {
-		if r.Client.Status().Patch(ctx, &store, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})) != nil {
+		if err := r.Client.Status().Patch(ctx, &store, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
+			logStatusFailure(ctx, err)
 			return ctrl.Result{RequeueAfter: time.Minute}, nil
 		}
 	}
